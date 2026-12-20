@@ -1,7 +1,518 @@
 {
-    "updated_at": "2026-12-20T03:01:28.277778+00:00",
-    "count": 40240,
+    "updated_at": "2026-12-20T11:27:27.403771+00:00",
+    "count": 40282,
     "articles": [
+        {
+            "id": "b279066dd635465b26eb8162534041a4c99b659a681a47bfc81d4635281153f6",
+            "title": "VoltaXceed v0.4.1: Standalone C++20/CUDA Engine for Tesla V100s (742 tok/s Qwen4-35B, 405 Flash-Next, 268 Mistral 5)",
+            "description": "With CUDA 13 dropping sm_70 , nvidia-open never supporting Volta, and newer serving kernels (Marlin, FP8, m16n8k16 FlashAttention) targeting Ampere+, I wanted to see what happens if you stop patching around upstream drops and write a clean C++20/CUDA engine directly for V100 hardware. Just tagged v0.4.1 (MIT) with prebuilt Linux CUDA 12.9 binaries ( < R590 proprietary driver, V100 16/32GB and Titan V). Optional tuned outlier (kept separate from the stock tables below): 6x V100 + volta-doctor inside the factory 300 W TDP hitting 1,002.3 tok/s relaxed / 886.3 tok/s strict lossless. Repo : https://github.com/wjsghk7664/VoltaXceed Prebuilt binaries ( v0.4.1 ) : https://github.com/wjsghk7664/VoltaXceed/releases/tag/v0.4.1 Standalone quant encoder ( VTQ 1.0 , Apache-2.0) : https://github.com/wjsghk7664/VTQ Companion 30B Dense VLM engine ( Muse Glimmer 1.5 , Gemma 4 31B ) : https://github.com/wjsghk7664/VoltaXceed-Dense Pre-quantized VTQ shards & drafters (Hugging Face) : https://huggingface.co/karwin7664 Why sm_70-only, and what it supports Volta Tensor Cores execute mma.sync.aligned.m8n8k4 ( HMMA.884 ) quadpairs instead of Ampere's m16n8k16 , so my calibration-free VTQ 1.0 format packs 8x128 weight blocks straight into HMMA.884 register order to skip shared-memory staging (keeping 0-ULP FP16 parity on narrow 512-dim MoE experts). Right now it supports three MoE families ( Qwen4-35B-A3B , Qwen3.8-Flash-Next 120B, and Mistral 5 / NemoChonk-Nano-95B-A7B-Preview ), with DeepSeek MoE support planned next. Qwen4 and Flash-Next also load 44 standard llama.cpp GGUF formats ( IQ3 .. Q8_0 / BF16 ) alongside VTQ 1.0 / FITQ . Mistral 5 routed experts use VTQ 1.0 , and the encoder is open-source (Apache-2.0) if you'd rather convert your own weights. It's not a general replacement for llama.cpp or vLLM , just a narrow engine built to squeeze V100s. For 30B-class dense VLMs ( Muse Glimmer 1.5 30B and Gemma 4 31B with DFlash2 + vision on a single 16GB / 32GB V100), I also split out a companion engine at VoltaXceed-Dense . What actually moved the needle on V100 A lot of the speed came from three things beyond the HMMA.884 kernels. First, for 1x and 2x setups where MoE experts spill out of VRAM, static layer splitting and naive LRU eviction stall hard over PCIe. Instead, expert residency runs like an internal 3-tier market ( VRAM <-> Pinned RAM <-> NVMe SSD in src/offload/market.cpp ): hot experts bid for VRAM slots by live demand and reuse value ( S3-FIFO / LRFU scoring with waterfill eviction), a 3-priority PCIe scheduler separates urgent cache misses, router-lookahead prefetches 1-2 layers ahead, and idle-gap background refills without thrashing active slots, and lock-free work-stealing lets the GPU grab unclaimed expert work from the AVX2 CPU queue whenever host threads lag. On a single 16GB V100, that lifted Mistral 5 from 8.8 tok/s (naive sync pulls) to 101.9 tok/s lossless and 1,639 tok/s 4K prefill. Second, mixed NVLink + PCIe rigs punish naive tensor parallelism. Running 6-way TP+EP across 4 NVLink + 2 PCIe cards on Mistral 5 5.1bpw was actually slower than 4 NVLink cards alone because every attention and dense AllReduce had to cross PCIe. Keeping all 40 attention, linear-recurrent (Gated Delta), dense, and MTP layers strictly inside the 4x NVLink clique (128B NVLink collectives) and using the 2 PCIe cards strictly as routed-MoE co-processors over direct PCIe peer writes jumped 4K prefill from 2,646 to 5,200 tok/s and freed 2.34 GB per NVLink card for KV cache. Third, on all-VRAM configs, keeping the token embedding table in GPU-mapped pinned host memory (0 B VRAM) plus a 24-byte lock-free argmax sync lets the full 3-step MTP draft chain and target verify run inside a single CUDA Graph launch across C=1..4 slots with 0 bit diffs vs unfused under --mode reproducible --check-invariance . Pure factory-stock numbers (300 W TDP, 877.5 MHz HBM2, <= 1,530 MHz SM, zero OC) Everything below was measured on Tesla V100-SXM2-16GB cards at short context ( 4K ctx, 256 max tokens, prefix cache off, Best-of-3 excluding warmup, 0 ECC errors) on the committed sparkDash (EN/KO structured, code, and prose) prompts in benchmarks/prompts/ . Lossless means strict speculative decoding ( --no-relax , using a DFlash2 16-token block drafter or built-in MTP heads): exact token-for-token match at T=0 , exact rejection sampling at T=0.7 . Relaxed is an optional, quality-gated looser acceptance mode for extra speed. Numbers are Peak / Code / Prose so structured prompts don't hide prose speed. One caveat on the 1x and 2x offload rows: those ran on a dual-socket EPYC Zen2 host (8-ch DDR4 for Qwen4/Flash-Next; 60 cores / 16-ch DDR4 for Mistral 5 offload). On a regular 2-channel desktop, 1x offload will be much slower (roughly scaling with host RAM bandwidth). The 4x / 5x / 6x all-VRAM rows don't touch CPU RAM at all. Qwen4-35B (VTQ-5.1bpw + DFlash2) & Qwen3.8-Flash-Next 120B (VTQ-3.4bpw + MTP) (all tok/s) Model & Setup Lossless T=0 (Peak / Code / Prose) Lossless T=0.7 (Peak / Code) Pure Prefill 4K / 32K Qwen4-35B · 1x 16GB PCIe (offload) 391.6 / 291.8 / 146.1 351.9 / 229.0 4,247 / 4,451 Qwen4-35B · 2x 16GB Pure PCIe (TP-EP-2) 530.8 / 529.5 / 233.7 470.5 / 389.2 5,623 / 5,564 Qwen4-35B · 4x 16GB NVLink (TP-EP-4) 742.0 / 742.0 / 298.3 662.7 / 608.0 14,531 / 13,525 Flash-Next 120B · 1x 16GB PCIe (offload) 178.0 / 115.5 / 74.2 168.2 / 103.2 1,148 / 1,877 Flash-Next 120B · 2x 16GB Pure PCIe (PP-2) 271.4 / 179.4 / 119.0 248.7 / 188.6 1,503 / 2,755 Flash-Next 120B · 4x 16GB NVLink (TP-EP-4) 405.1 / 344.9 / 218.8 382.6 / 346.5 6,702 / 6,178 On 4x NVLink Qwen4-35B, 742.0 tok/s is EN Code ( binary_search ), not 1..200 counting. Mistral 5 95B (NemoChonk-Nano-95B-A7B-Preview, built-in 3-token MTP heads) (all tok/s) V100 Setup RAW (no spec) Lossless T=0 (Peak / Code / Prose) Relaxed T=0 (Peak / Prose) Pure Prefill 4K / 32K 1x 16GB PCIe (4.2bpw, offload) 74.8 101.9 / 78.2 / 54.8 117.3 / 70.1 1,639 / 1,450 2x 16GB Pure PCIe (4.2bpw, offload) 105.9 163.9 / 144.6 / 94.4 164.2 / 125.4 2,182 / 1,847 4x 16GB NVLink (4.2bpw, VRAM) 156.7 264.0 / 264.0 / 171.6 305.8 / 232.0 5,069 / 4,412 5x Hybrid (4 NVL + 1 PCIe, 5.1bpw) 153.0 260.9 / 256.4 / 174.0 313.0 / 242.1 5,031 / 4,464 6x Hybrid (4 NVL + 2 PCIe, 5.1bpw) 144.4 267.8 / 247.6 / 174.3 302.8 / 230.5 5,200 / 4,567 At C=4 concurrent serving (stock), Mistral 5 hits 410.6 tok/s lossless and 449.8 tok/s quality-gated relaxed on 6x 5.1bpw ( 396.9 / 433.0 on 4x 4.2bpw). Full 10-domain, T=0.7 , 16K prefill, and quant quality tables ( FITQ KL vs Q8_0 with 95% CIs, VTQ SQNR & parity checks) are in docs/BENCHMARKS.md , and there is also a community-submitted 3x V100-PCIE-32GB dual-Xeon profile in docs/COMMUNITY_BENCHMARKS.md . As for the outlier GIF at the top: on a 6x V100 ( 4 NVLink + 2 PCIe ) layout running Qwen4-35B 5.1bpw with 2 dedicated DFlash2 drafter cards, pure stock hits 797.7 relaxed / 745.7 lossless. With zero-flash clock tuning inside the factory 300 W TDP via volta-doctor and zero ECC errors, it hits 1,002.3 tok/s relaxed and 886.3 tok/s strict lossless (reproduction in docs/SHOWCASE_QWEN4_1000TOK_V100.md ). Quick start Single C++20/CUDA binary (no Python), with OpenAI, Anthropic ( /v1/messages ), and Ollama HTTP endpoints, Radix + NVMe prefix cache, 7-mode KV ( f16 .. q4 +QJL), and runtime GGUF LoRA. Grab the prebuilt v0.4.1 Linux tarball from Releases or build from source: cmake -S . -B build-volta -G Ninja -DCMAKE_BUILD_TYPE=Release cmake --build build-volta -j ./build-volta/vx probe ./build-volta/vx pull qwen4-vtq-5.1bpw --dir ./models/qwen4-vtq51 --yes ./build-volta/vx serve ./models/qwen4-vtq51/VX-Qwen4-35B-A3B-KO-VTQ-5.1bpw-00001-of-00003.gguf \\ --stages auto --host 127.0.0.1 --port 8080 I'm building this solo so my test matrix is pretty narrow ( V100-SXM2-16GB ). If anyone runs it on a V100-32GB , V100-PCIe (250 W) , Titan V , or a regular 2-channel desktop for 1x offload, real vx probe / vx bench numbers, bug reports, or PRs to docs/COMMUNITY_BENCHMARKS.md would help a ton. Happy to answer questions on sm_70 kernels, NVLink2 vs PCIe collectives, or speculative verification.",
+            "url": "https://dev.to/wjsghk7664/voltaxceed-v041-standalone-c20cuda-engine-for-tesla-v100s-742-toks-qwen4-35b-405-nfd",
+            "source": "DEV Community",
+            "category": "intelligence_artificielle",
+            "tags": [
+                "anthropic",
+                "cpp",
+                "developpement",
+                "git",
+                "linux",
+                "llm",
+                "nvidia",
+                "openai",
+                "programmation",
+                "python",
+                "web"
+            ],
+            "published_at": "2026-12-20T11:24:49+00:00",
+            "collected_at": "2026-12-20T11:27:11.454945+00:00"
+        },
+        {
+            "id": "d703f6925149563e7b4b97d92499663365515d065696217c36dc9de186d01da1",
+            "title": "Hello DEV! Building Solo with Next.js & AI",
+            "description": "Hey everyone 👋 This is my first post on DEV. I'm a solo founder exploring the intersection of personal projects, business, and high technology . Over the past period, I've been spending most of my time building with Next.js and experimenting with AI . What I'm currently focused on: Building independent digital products as a one-person team Exploring practical ways to integrate AI into real-world applications Learning modern full-stack patterns with Next.js and TypeScript Finding a balance between building useful tools and designing a freer lifestyle I'm particularly interested in: Next.js (especially the latest features) AI tools and agents Indie hacking / solopreneurship Simple but effective product ideas I'm planning to share my experiments, learnings, and the things I build along the way — both the wins and the struggles. If you're also building solo, working with Next.js, or playing with AI, I'd love to connect and exchange ideas. Looking forward to learning from this community. Thanks for reading! You can find more of my work here: https://www.solobusinesshub.com/",
+            "url": "https://dev.to/ipaoding/hello-dev-building-solo-with-nextjs-ai-4n16",
+            "source": "DEV Community",
+            "category": "web",
+            "tags": [
+                "developpement",
+                "git",
+                "programmation",
+                "typescript",
+                "web"
+            ],
+            "published_at": "2026-12-20T11:24:40+00:00",
+            "collected_at": "2026-12-20T11:27:11.455137+00:00"
+        },
+        {
+            "id": "f730dd18d889eac59217a38fc7e22cf4756841123484ff48fe465f56bcf8084a",
+            "title": "The RSI Never Traded in 2024. Delete 2024 and It Jumps from 41st to 85th Percentile.",
+            "description": "The RSI Never Traded in 2024. Delete 2024 and It Jumps from 41st to 85th Percentile. The short version. The S&P 500 RSI sits at the 41st percentile of a 100-seed random null. I deleted one year at a time — 17 years, 3,468 new runs — and re-measured. Three things came back: Delete 2024 and the RSI jumps to the 85th percentile. The RSI never traded in 2024 — zero signals, zero trades. The move is not 2024's P&L. It is one trade riding over the deleted year, plus 100%-of-equity compounding. The percentile move is not the year's P&L, and this post proves it with the trade receipts. 11 of 17 years move the RSI by 10 points or more when removed. The 41st is a composite, not a property of the rule. The biggest moves are +44 (2024), +40 (2020), +30 (2017) — and the year with no RSI signals at all, 2017, moves the yardstick more than any other year. The clock falls off the 100th percentile in 14 of 17 year-outs. Its lowest is 70th, deleting 2020. Two years carry 67.8% of the clock's whole-sample total — 2020 alone is 45.9%, and one trade entered three days after the March 2020 low is 28.7% of everything the clock ever made. This is the forty-third post in a series where I convert classic Pine strategies to Python line by line. The last post bounded the 36-vs-35 signal asymmetry at exactly $0 in 97 of 100 seeds, and the queue said this post would be the leave-one-year-out test locked in R202: which year carries the RSI, and which year carries the clock. The comments on #42 had one instruction for this post — Kamal's: report every arm under the same substantive rule (10 percentile points / 0.25 SD) so the two bounds can be compared. That comparison is the first result below. The question it answers Is the RSI's 41st percentile — and the clock's 100th — spread across the sample, or is one year doing the work? A single full-sample number is a sample of size one. Deleting one year at a time is the cheapest way to ask how much of that number belongs to any single year. The verdict rule, pre-registered before any of the 3,468 runs: a year counts as material if removing it moves the RSI percentile by 10 points or more on either arm, or moves the null's pooled median by more than 0.25 pooled standard deviations (fee $629.35, no-fee $646.72). The 10-point line is the same one #42 used. The ordering finding Kamal asked for is reported whether or not the threshold fires: the biggest year-move, set beside #42's bound (RSI percentile move 0 points, pooled median move 0.000 / −0.015 SD). The construction — the tightest version I could build, and its one known flaw. Each year-out file is the S&P 500 daily series with that year's bars deleted outright, bar_index re-numbered from 0, and the RSI(14) recomputed on the shortened series — Wilder smoothing, the same Python recomputation as #38/#42, verified against the run's own RSI column before anything ran. The wrong version of this test deletes the prices but keeps the full-sample RSI: that leaks the deleted year's prices into every RSI value after the seam. The right version recomputes. The flaw I pre-registered is the seam itself: bars on either side of the deleted year become neighbours, and Wilder smoothing crosses one artificial join. What I did not foresee — and what the trade receipts below correct in the open — is that the seam is not the only channel. An open position rides over the whole deleted year of prices, and 100%-of-equity sizing rescales every later trade. The design file said the seam \"only affects the first bar after the join.\" That was wrong about the price path, and this post is the correction. What changes, year-out vs full sample: Full sample Year-out (one year deleted) Bars 4,252 (2010-01-04 → 2026-11-27) ~4,000 kept (228–253 removed; 2026 is 228 bars, incomplete — it measures \"delete Jan–Nov 2026\", not a full year) RSI Computed once on 4,252 bars Recomputed on the shortened series; signals 29–35 (full sample: 35) Clock 51 signals, bars 83/166/… 48 signals — the phase restarts on the shortened series, bars 83/166/… of the new index Null universe 4,252 bars, ~280 legal 2-day-block starts ~365–398 legal starts per year-out; 321–353 distinct bars drawn (100-seed union) Yardstick 100 seeds × 36 bars (18 two-day blocks) Fixed at 36 bars per seed — the comparison is \"rule without year Y\" vs \"yardstick without year Y\", not a signal-count match Every script went through the local compiler ( node bin/pine2pyne.mjs , zero diagnostics) and ran verbatim on the patched PyneCore runtime: $10,000, 100% of equity, 0.1% round-trip on the fee arm. No hand edits to any .py output. The baseline, re-verified before the comparison The 36-signal pooled statistics recomputed from the stored per-seed nets match #40/#41 exactly: fee median +$1,573.51, no-fee median +$1,953.32; means +$2,023.78 / +$2,255.70; SDs $2,517.38 / $2,586.87 — all within $0.01. The RSI percentiles recount to 41st/41st and the clock to 100th/100th on that distribution. The comparison below is measured against a baseline that re-verifies, not one taken on trust. The table: one row per deleted year RSI and clock nets are closed-trade sums; percentiles are the share of the 100 year-out null seeds strictly below the rule value. Null median move is against the full-sample pooled median (+$1,573.51 fee / +$1,953.32 no-fee). Deleted year RSI net, fee RSI pct, fee RSI pct, no-fee Clock pct, fee Clock pct, no-fee Null median move, fee (full sample) +$1,029.36 41st 41st 100th 100th — 2010 +$1,341.44 55th (+14) 62nd (+21) 84th 90th −$413.40 (−0.164 SD) 2011 +$1,706.82 55th (+14) 57th (+16) 92nd 93rd −$229.52 (−0.091 SD) 2012 +$241.28 28th (−13) 27th (−14) 97th 98th +$34.76 (+0.014 SD) 2013 +$1,029.36 35th (−6) 36th (−5) 81st 86th +$360.75 (+0.143 SD) 2014 −$65.11 24th (−17) 24th (−17) 93rd 93rd −$532.17 (−0.211 SD) 2015 +$327.61 34th (−7) 37th (−4) 93rd 93rd −$103.38 (−0.041 SD) 2016 +$1,002.01 38th (−3) 40th (−1) 95th 95th −$84.63 (−0.034 SD) 2017 +$3,684.69 71st (+30) 70th (+29) 98th 97th +$1,024.93 (+0.407 SD) 2018 +$1,358.08 51st (+10) 51st (+10) 80th 80th −$229.90 (−0.091 SD) 2019 +$2,011.13 49th (+8) 48th (+7) 90th 92nd +$611.10 (+0.243 SD) 2020 +$3,817.85 81st (+40) 79th (+38) 70th 73rd −$112.40 (−0.045 SD) 2021 +$1,036.30 42nd (+1) 40th (−1) 100th 100th −$159.26 (−0.063 SD) 2022 +$1,213.27 35th (−6) 37th (−4) 94th 95th +$546.29 (+0.217 SD) 2023 +$39.19 26th (−15) 26th (−15) 98th 98th +$355.18 (+0.141 SD) 2024 +$5,348.66 85th (+44) 83rd (+42) 99th 100th +$320.11 (+0.127 SD) 2025 +$388.47 26th (−15) 26th (−15) 100th 100th +$406.41 (+0.161 SD) 2026 +$352.11 26th (−15) 25th (−16) 100th 100th +$60.25 (+0.024 SD) The verdict: 11 of 17 years are material by the pre-registered rule — 2010, 2011, 2012, 2014, 2017, 2018, 2020, 2023, 2024, 2025, 2026. Not material: 2013, 2015, 2016, 2019, 2021, 2022. The 41st is a composite. Remove the wrong year and the same rule, same parameters, same null construction reads as an 85th-percentile rule; remove another and it reads as a 24th-percentile rule. Neither reading is \"the truth about the RSI\" — both are what the yardstick says about a 17-year sample with one year taken out. The ordering finding Kamal asked for: the biggest RSI percentile move in this post is 44 points (2024); the biggest null-median move is 0.407 SD (2017). #42's bound for the whole 35-vs-36 signal question was 0 points and 0.000/−0.015 SD. One deleted year moves the standing more than forty times further than the signal-count question did. A year that moves the percentile 6 points would already have outranked #42's entire bound — the actual biggest move is 44. The ranking itself is the finding: the year question dominates the signal-count question, and it was never close. Where the move comes from: three channels, with receipts A year-out net is not the full-sample net minus that year's P&L. It moves through three channels, and the trade files let me separate them. This is the section the design did not pre-register — it is a correction to the design's seam note, written after reading the trades. Channel 1 — the year's own trades. The clean rows prove this channel exists in pure form. Delete 2023 and the RSI net is $39.19 — exactly the full-sample $1,029.36 minus 2023's two trades (−$53.14 + $1,043.31 = +$990.17), to the cent, with every other trade byte-identical. Delete 2026 and the net is $352.11 — exactly the full sample minus 2026's two trades (−$199.77 + $877.01). In those two rows, nothing else fires: no straddle, no rescaling (whole-contract sizing absorbs the small equity change). These are the rows where \"the percentile move is the year's P&L\" is literally true. Channel 2 — the straddle-ride. Three full-sample RSI trades straddle a year boundary: 2016-11-08 → 2017-01-03 (+$477.84), 2018-12-27 → 2019-03-08 (+$857.11), 2023-10-31 → 2024-01-04 (+$1,043.31). Delete the year the trade exits in, and the position stays open across the join — it rides from December of one year to January of the next-but-one, skipping a whole year of prices, and exits when the trailing stop finally triggers on post-seam prices. The 2024 row is the case study. The RSI never traded in 2024 — zero signals. But the 2023-10-31 trade, which exits 2024-01-04 at +$1,043.31 in the full sample, rides the deleted year and exits 2025-02-24 at +$3,700.52: +$2,657.21 from one trade that never saw a single 2024 price. The rest of the +44-point move is compounding (channel 3): the bigger equity doubles the 2025-04-10 trade (+$912.75 → +$1,825.50) and the 2026-04-01 trade (+$877.01 → +$1,754.02), and two signals vanish at the seam (one of them the 2025-03-13 trade's entry). The headline of this post — \"delete a year the rule never traded in, gain 44 percentile points\" — is a construction effect, and the construction is the story. The same ride shows up in the 2017 row (the 2016-11-08 trade rides to 2018-01-02 at +$2,205.61, from +$477.84) and the 2019 row (the 2018-12-27 trade rides to 2020-02-25 at +$2,380.80, from +$857.11). Channel 3 — equity rescaling. 100%-of-equity sizing means every dollar of earlier P&L rescales every later trade, in whole contracts. Delete 2010's losing trade (−$315.34) and the 2023-10-05 trade doubles (−$53.14 → −$106.29). Delete 2017 and the three March-2020 trades scale by 4/3. This channel fires in almost every row — it is why the year-out net is never just \"full sample minus that year\", even in rows with no straddle. The one control row is 2013: zero trades differ from the full sample, net identical to the cent. 2013 had no signals, no straddling trade, and no equity path to rescale — deleting it changes literally nothing, which is what a leave-one-out test should look like when a year contributes nothing. The honest summary of the three channels: the percentile move is a mixture of what the rule did in that year, what an open trade did across that year, and what the year's P&L did to the size of every later trade. The design's ban stands — a percentile move is not a year's P&L — and now there are receipts for why. 2017: the year with zero signals that moves the yardstick most 2017 had no RSI signals at all — the RSI never crossed back above 30 that year, so the rule never fired. Yet deleting 2017 moves the RSI from 41st to 71st (+30 points, the third-biggest move) and moves the null's pooled median by +0.407 SD, the biggest null move in the set (fee median $1,573.51 → $2,598.44; mean $2,023.78 → $2,407.86; the top null seed becomes s15 at +$10,006.15, and s27 — the full-sample top — tops no year-out at all, in either arm, in any of the 17 years). Why does a year the rule never traded in move the yardstick most? Three candidate readings, not one: 2017 was a low-volatility grind up, so the null's legal starts were scarce there and the year-out RSI recomputation shifts the early-2018 signals (the seam eats three of them — the largest seam residual in the set, −3); the straddle-ride on the 2016 trade adds $1,727.77; and the rescaling lifts the 2020 trades by a third. I am not picking one as the title. The row's lesson is structural: the year that matters most to the comparison is not the year the rule traded in. That is the post in one row. The clock falls off 100th — and two years carry it The clock's 100th percentile does not survive leave-one-year-out as constructed: it falls to 70th–99th in 14 of 17 year-outs on the fee arm (13 of 17 no-fee), and stays at 100th only when 2021, 2025, or 2026 is deleted (plus 2024 on the no-fee arm). The lowest is ex-2020: 70th/73rd, net $2,843.87 against a full-sample $9,870.59. Two caveats before the conclusion. First, the year-out clock is a different clock : its phase restarts on the shortened series, so its 48 signals sit at different bars than the full-sample 51. The year-out clock net conflates removing the year's trades with re-phasing every signal — the design pre-registered the re-phase as the literal reading, and the confound stays attached to every clock row in the table. Second, a percentile is a rank, not an edge proof; falling off 100th under a re-phased clock is not proof the clock is fragile, just as staying at 100th would not have proved it robust. But the full-sample accounting underneath is not confounded at all, and it is the sharper fact. The clock's P&L by entry year (fee arm): 2020 contributes +$4,532.28 — 45.9% of the $9,870.59 total, from 3 trades. 2023 contributes +$2,158.08 (21.9%). Two years carry 67.8% of everything the clock ever made. The single best clock trade entered 2020-03-26 — three days after the March crash low — and exited 2020-06-12 at +$2,834.82, 28.7% of the total. The RSI's side of the same ledger is the mirror image: 2020 cost the RSI −$2,007.93 in three March trades (entries 03-03, 03-11, 03-16, all stopped out within days), −195% of its +$1,029.36 total. The same month that made the clock broke the RSI. That is not a claim about either rule — it is the concentration the leave-one-year-out was built to find. For completeness, the RSI's P&L by entry year (fee): 2023 +$990.17, 2025 +$840.65, 2026 +$677.25, 2014 +$701.72, 2019 +$432.09, 2012 +$280.10, 2018 +$188.83, 2016 −$25.80, 2015 −$140.90, 2022 −$196.52, 2010 −$315.34, 2011 −$394.94, 2020 −$2,007.93; 2013, 2017, 2021, 2024: $0, no trades. Four of seventeen years hold no RSI trades at all — and two of those four (2017, 2024) are the first- and third-biggest movers in the table. Probes, briefly P1 · signals. Year-out RSI signals run 29–35. The seam residuals (year-out signals minus 35 less that year's own signals) are −3 to +2; 2017's −3 is the largest, 2022's +2 next. Most years: 0. The clock's 48 signals in every year-out is arithmetic, not news — 4,000 bars / 83. P2 · the null's top. The full-sample top seed s27 (+$8,890.81 fee / +$9,400.84 no-fee) tops no year-out distribution — not once in 34 distributions. The year-out tops rotate: s15, s25, s26, s59, s66, s72, s93, s94. The top of the null is not a seed; it is a seed and a year. P3 · the clock. Covered above: 100th survives in 3 of 17 year-outs on the fee arm (2021, 2025, 2026) and 4 on the no-fee arm (+2024). The margin over the best null is positive in those same year-outs only — fee +$3,702.24 (2021), +$2,132.74 (2025), +$2,673.60 (2026); no-fee also +$111.63 (2024) — and negative everywhere else, worst in dollars in ex-2019 (−$7,749.51) and worst in SD units in ex-2015 (−2.66 SD). P4 · per-bar. The RSI's per-bar percentile moves the same direction as its net percentile in all 17 years (full-sample 36th fee / 34th no-fee; year-out range 23rd–68th fee). The per-bar yardstick agrees with the net yardstick — the moves are not an artifact of the dollar unit. Null per-bar medians: full-sample fee 5.15 / no-fee 6.10; year-out 3.61–7.85 / 4.25–8.35. P5 · the best trade. The RSI's best single trade is +$1,043.31, entered 2023-10-31, exited 2024-01-04. Deleting 2023 removes it (and the −$53.14 trade beside it) and nothing else — the cleanest row in the table, and the reason ex-2023 reads 26th. What this test does not prove No year \"caused\" anything. Deleting a year is a dependence check, not a cause. 2024 is not \"the RSI's secret\" — the rule never traded there, and the move is a straddle-ride plus compounding. 2020 is not \"the RSI's problem\" either: three March trades lost $2,007.93, but the percentile move also carries rescaling of everything after. The clock falling off 100th is not the clock being \"fragile\". The year-out clock is re-phased; the 100th was a rank on one phase. What the test proves is concentration: 67.8% of the clock's total sits in two years, and one trade is 28.7% of it. A material year is not a retraction of #40/#41. Those numbers are responsible for the full sample only. Year-out is a new measurement, not a correction of the old one — except for the seam note in the design file, which this post corrects in the open. No Sharpe, no CSI, no cherry-picking. The analyzer reports every year; the table above is all 17 rows, material or not. The CSI leave-one-year-out is a separate post, as is the 1-day/5-day version R202 locked — both stay queued. n=100 is still n=100, and 17 years is still 17 years. Every percentile here is a rank inside one 100-seed distribution. A fresh batch of seeds would wobble the ranks by a few points; the 44-point move would not notice. Bottom line The RSI's 41st percentile is a composite: 11 of 17 years move it by 10 points or more when removed, and the biggest move comes from a year the rule never traded in — one open trade riding over a deleted year, plus compounding. The null's yardstick moves too, most of all when 2017 goes (+0.407 SD), a year with zero RSI signals. And the clock's 100th, which #41 measured as clearing the best null run by +$979.78, falls to 70th when 2020 goes — because 2020 holds 45.9% of everything the clock ever made, and one March trade holds 28.7% of it. None of this says the RSI works or doesn't work. It says the full-sample numbers are carried by a small number of years, and now those years have names. Next post (#44): the comments decide, as always. The queue holds three candidates — the CSI leave-one-year-out, the 1-day/5-day leave-one-year-out R202 locked, and the best-of-N table (best-of-20/100/1,000 with the half-split, queued since R232). If the comments stay silent, the queue decides: CSI first. The shape of this post — one question per section, thresholds written before the numbers, a rejected-rule case study as the spine — is borrowed from mattleeee's \"Three-Layer Validation Before You Trust a Backtest\" (dev.to, 2026-10-26): its Layer 2 asks exactly this post's question at month granularity (\"is one monster month doing all the work?\"), with a hard cap of best-month ≤ 30% of total PnL. My numbers are my own; the structure is theirs, credited here. Disclosure: I built Pine2Py (pine2py.com), the Pine Script → Python converter this series runs on. The strategy in this post is a test script, not a recommendation; nothing here is investment advice, and past backtest results don't predict anything. Free accounts get 3 conversions total; Pro is $12/month via Paddle. The runs above used the patched PyneCore runtime build provided on the site (stock PyPI PyneCore is not supported). All numbers are from local runs on 2026-12-20, in our testing: 1,909 real-world scripts compile at 99.7% and fully translate at 98.4%. Full per-seed table and design file available on request in the comments.",
+            "url": "https://dev.to/leichenbuilds/the-rsi-never-traded-in-2024-delete-2024-and-it-jumps-from-41st-to-85th-percentile-3doi",
+            "source": "DEV Community",
+            "category": "developpement",
+            "tags": [
+                "developpement",
+                "programmation",
+                "python",
+                "rust",
+                "web"
+            ],
+            "published_at": "2026-12-20T11:24:33+00:00",
+            "collected_at": "2026-12-20T11:27:11.457425+00:00"
+        },
+        {
+            "id": "3302401d032951bda76e9b038b83e9bdace68f5daf6921d5393a05633dc980f9",
+            "title": "WhatsApp AI Agent Block: Why Meta Muse is Triggering Government Scrutiny",
+            "description": "The WhatsApp Ecosystem Trap Building an AI agent exclusively on a closed platform like WhatsApp is no longer a viable strategy; it is a liability. Recent reports suggest that Meta is actively throttling rival AI services to clear the path for their own Muse model launch. When the gatekeeper also becomes your primary competitor, the technical risk shifts from model performance to simple connectivity. If you get a 403 Forbidden error tomorrow, your entire business logic disappears. This move has caught the eye of regulators like Vaishnaw, who are now questioning whether platform dominance is being used to stifle the very AI innovation Meta claims to support. Detecting Platform Throttling Technically, this isn't always a hard block; it starts with subtle throttling. We can use Claude Code to audit our webhook logs and identify patterns that suggest intentional platform interference. Notice the spike in 429 rate limits and specific header rejections. Meta is essentially profiling traffic to identify third-party AI agents and slowing them down to make their native Muse experience feel faster by comparison. $ claude -p \"analyze webhook latency and 4xx spikes\" → Analyzing logs: 1,400 requests ⚠ 22% increase in 429 Rate Limits ⚠ Specific User-Agent header rejection ✓ Latency check: Meta endpoints +400ms The hard truth for developers is that if you don't own the interface, you don't own the customer. Relying on a single social graph for your agent's distribution is building on shifting sand. As Meta pushes Muse, the technical cost of staying on their platform will only increase. You need an exit strategy that preserves your agent's state and memory across different channels. Multi-Channel Agent Failover To solve this, we move to a decoupled architecture. The user input is captured but immediately passed to a custom routing layer rather than being processed inside a platform-specific script. The router determines the best available channel. If WhatsApp is throttling, the logic automatically shifts the conversation context to a web-based interface or a more open protocol like Matrix. Claude Sonnet 5.5 acts as the central brain, maintaining the state and intent regardless of where the message originated. This ensures your intelligence isn't siloed. Finally, we sync the state across all platforms. If the Meta block is lifted, the user can return without losing their history, but you are never held hostage by their API whims. Building the Abstraction Layer We can deploy this using a provider-agnostic adapter. This script creates a translation layer between the proprietary WhatsApp schema and our internal agent standard. By mapping the platform-specific ID to a global UUID, we make the agent portable. Even if Meta pulls the plug on your specific API key, the Claude-powered logic remains untouched and ready to deploy elsewhere. $ npm run deploy:agent-router --provider=agnostic ✓ Initializing Platform Adapter ✓ Mapping WhatsApp ID to Global UUID ✓ Setting up Signal/Telegram Fallback → Deployment successful in 1.4s Why Meta is Closing the Gates Meta's motivation is transparent. They need a massive data moat to train future iterations of Muse, and third-party agents are essentially 'leaking' valuable interaction data out of their ecosystem. They also want to control the commerce loop. If an AI agent can book a flight or buy a product inside WhatsApp without Meta's ad-tracking, they lose a massive revenue stream. Lastly, it's about compute. By throttling rivals, they can prioritize their own inference clusters, ensuring Muse feels snappier even if it's technically inferior to Claude Opus 5.5. Data Moat: Keeping training data in-house Ad Revenue: Controlling the AI-to-Commerce loop Compute Efficiency: Prioritizing Muse inference Closed vs. Open Agent Architectures Comparing these two approaches highlights the danger. A platform-native agent is easy to build but impossible to defend when terms of service change overnight. An orchestrated approach, using Claude as a central reasoning engine, allows you to treat WhatsApp as just one of many 'viewports' into your intelligence. The choice is simple: do you want to build a feature for Meta, or a standalone AI business that exists independently of any single gatekeeper? Securing Your Agent Infrastructure Step one: Audit every direct dependency you have on the WhatsApp API. If you're using their proprietary state management, you're already in trouble. Step two: Implement a proxy gateway. This acts as a buffer, allowing you to rewrite requests on the fly if the platform starts blocking specific payloads. Step three: Mirror your user state to a neutral database like Supabase or Pinecone. Never let a social platform be the primary source of truth for your agent's memory. Finally, give your users a way to switch channels. If the experience on WhatsApp degrades, your agent should proactively offer a link to a web or PWA alternative. Audit Current API Dependencies Implement a Proxy Gateway Mirror State to a Neutral Database Enable User-Side Channel Selection The Agent Relay Pattern This brings us to the 'Agent Relay' pattern. Every client request is standardized before it ever hits your LLM logic. We use Claude Sonnet 5.5 to validate the intent and generate the response in a generic JSON format, completely stripped of platform-specific formatting. The Dispatcher then takes that clean output and dresses it up for the target platform, whether that's a WhatsApp message or a Discord embed. This ensures that if the Indian government forces Meta to open up, you can integrate instantly, and if they don't, you can exit just as fast. The intervention by officials like Vaishnaw signals a shift: AI is being treated as critical infrastructure, not just another app feature. As builders, we must anticipate a world where interoperability is mandated by law. Your technical architecture should reflect that openness today, rather than being forced into it tomorrow. Steal This Meta's move to block rivals is a wake-up call for the entire AI engineering community. Don't let your agent become a casualty of the platform wars. Adopt the relay pattern, use Claude Sonnet 5.5 as your neutral brain, and keep building. I'll see you in the next one.",
+            "url": "https://dev.to/claudecraftai/whatsapp-ai-agent-block-why-meta-muse-is-triggering-government-scrutiny-1f8o",
+            "source": "DEV Community",
+            "category": "intelligence_artificielle",
+            "tags": [
+                "anthropic",
+                "developpement",
+                "intel",
+                "llm",
+                "programmation",
+                "web"
+            ],
+            "published_at": "2026-12-20T11:24:18+00:00",
+            "collected_at": "2026-12-20T11:27:11.458054+00:00"
+        },
+        {
+            "id": "2cdaca59a97413f030407be8a5b7f732abf92b3a55054628b93a3994cacd95d1",
+            "title": "Turn Jira tickets into a client update someone can act on",
+            "description": "A Jira sprint board answers “What moved?” A client update has to answer “What can I review, and what do you need from me?” Try this workflow with three fictional issues in Jira Cloud and a blank email or document. 1. Pull the changes for the week In Jira’s issue search, switch to JQL. Replace DEMO with your project key and choose dates for your reporting period. project = DEMO AND status CHANGED DURING ( \"2026-12-14\" , \"2026-12-20\" ) ORDER BY updated DESC Open the results and check each issue’s history. This query finds status transitions, including tickets that moved backward. Add important work that changed without a status transition. Check upcoming deadlines separately. 2. Rewrite three tickets as three lines Fictional Jira issue What the client needs to know DEMO-12 · Checkout prototype · Done Delivered — The checkout prototype is ready for your review. DEMO-17 · Translation scope · Blocked At risk — Translations may slip if we expand the pilot beyond English. DEMO-23 · Pilot scope approval · Open Decision — Can the client sponsor confirm an English-only pilot by Thursday, 17 December? Keep the decision, owner, and deadline in the same sentence. If a reader has to open Jira to understand what they’re approving, revise that sentence before sharing it. 3. Preview the update as the recipient Check that the deadline is current, links work for the intended reader, and internal ticket comments or customer details haven’t carried over. Ask a teammate to read it cold and tell you who owes the next decision and when. Try it with fictional issues I’m sharing this as the maker of Effortless Reports. The app lets a project lead review Jira work, edit the client copy, and preview a PDF. Open the free demo install page to try it on a Jira Cloud test site. If you’re 18+ and have sent a Jira-based update to an external client in the past 30 days, you can share your workflow in the optional survey . Please leave out names and confidential details. Disclosure: This tutorial was drafted with AI assistance.",
+            "url": "https://dev.to/effortless_reports/turn-jira-tickets-into-a-client-update-someone-can-act-on-3jpb",
+            "source": "DEV Community",
+            "category": "developpement",
+            "tags": [
+                "developpement",
+                "programmation",
+                "web"
+            ],
+            "published_at": "2026-12-20T11:24:07+00:00",
+            "collected_at": "2026-12-20T11:27:11.458349+00:00"
+        },
+        {
+            "id": "ecbc9cb0874b3b51d2d4c7273a116d322a1d278a0e3e6bc7d99317b49136ba8d",
+            "title": "Did the image prompt work? Measuring empty space with Python",
+            "description": "A designer needs the top third of a winter card for a headline. The first AI illustration puts a pine tree in the way. The revised prompt asks for even more space, a full half-page. The second image leaves 40% clear. Did the revision work? The card passes the design brief and fails the revised instruction. Recording a single pass or fail would lose the most useful part of this result. I maintain Nanobanix, the source of these 20 public image experiments. AI helped draft this article and the Python examples. The images were generated with Nano Banana 3 through Kie.ai. Turn a layout request into a test Both fox illustrations are 756 × 1,344 pixels. Run 25 asks for “the top third as open white sky.” Run 34 keeps that sentence and adds two more. Confine every ink mark to the bottom half of the paper. Leave the upper half entirely white. The print uses black ink and rust red on pale paper. That gives us a practical shortcut. Convert the image to grayscale and scan down until a row contains a pixel darker than 128 on a scale from 0 to 255. The index of that row is also the number of clear rows above it, since indexing starts at zero. This is a test for dark marks. Paper texture can still be visible in the clear area. If your artwork has a dark sky or a pale subject, this rule can fail even when the layout looks right. Reproduce the measurement Use the WebP files in the versioned experiment repository . The dashed guide and labels in the figure above are editorial annotations. Measuring that figure would pick up the labels. With Python 3.10 or later in a fresh environment, run the following commands. The verification step checks the records and image dimensions before you measure anything. git clone https://github.com/lionchain100-alt/nanobanix-prompt-experiments.git cd nanobanix-prompt-experiments git checkout 60ac10f9a4516286ce9054b66fbf9e0fc5edaadf python verify.py python -m pip install Pillow Save this as sky.py in the repository root and run python sky.py . No model call or API key is needed. from PIL import Image def clear_rows ( image , cutoff = 128 , min_pixels = 1 ) : gray = image . convert ( \"L\" ) width , height = gray . size pixels = gray . tobytes ( ) for y in range ( height ) : line = pixels [ y * width : ( y + 1 ) * width ] if sum ( v < cutoff for v in line ) >= min_pixels : return y return height for run in ( 25 , 34 ) : with Image . open ( f \"images/{run}.webp\" ) as im : n = clear_rows ( im ) print ( run , n , f \"{n / im.height:.1%}\" , \"third\" , 3 * n >= im . height , \"half\" , 2 * n >= im . height ) The output on the published files is 25 380 28.3% third False half False 34 538 40.0% third True half False The top third needs 448 rows. The first image falls 68 rows short. The second clears that line by 90 rows, but falls 134 short of the requested half. That’s 158 additional rows available above the first dark pixel. A designer can use the extra 90 rows to decide whether a headline needs padding. A model evaluator should keep the 672-row target in the report too. Could one dark speck change the answer? Yes. A stray pixel in the corner can fail the default check. To see how fragile the result is, repeat the scan with four cutoffs and require either one or six dark pixels in a row. Append this loop to the script. for run in ( 25 , 34 ) : with Image . open ( f \"images/{run}.webp\" ) as im : for k in ( 1 , 6 ) : counts = [ clear_rows ( im , t , k ) for t in ( 64 , 96 , 128 , 160 ) ] print ( run , k , counts ) Run Minimum dark pixels per row 64 96 128 160 25 1 381 380 380 380 25 6 384 383 383 383 34 1 538 538 538 538 34 6 542 542 541 541 Every setting puts the first treetop above the one-third guide and the second between one third and one half. Agreement across these eight settings gives us a reason to trust this particular decision. A different illustration might have dust, lettering or a border that breaks it. What the other 18 records tell us The dataset contains 16 original prompts and four selected revisions. IDs start at 15 because the earlier gallery examples lacked complete provenance. Each revision appends instructions to its parent. The recorded provider, model route, generation mode, aspect ratio, resolution and background setting match within each pair. The remaining three pairs need different checks. The other 12 originals have no second run, so they can help design checks but cannot tell us what a rewrite changed. Count the pots, then check the camera Run 24 asks for “a row of three terracotta pots.” A row of three can coexist with a second row. If the brief requires exactly three in the entire scene, the wording leaves a loophole. Run 33 adds the following text. Use just one bare bench with exactly three separate pots, left, centre and right. Leave the rest of the greenhouse completely empty. The revised image has three visible pots. The camera moved too. For a repeatable review, count distinct containers across the whole frame, record the viewpoint separately and allow an uncertain result when a frame post hides a possible fourth pot. Counting clusters of leaves would answer a different question. Check the ends of each chopstick Run 31 asks for both tips and both handles inside the frame. The right ends now fit, close to the edge. For a menu layout, I would score two things separately. Are all four endpoints visible? Does the bowl still occupy enough space after the wider framing? Decide what a distinct layer means Run 32 specifies the instant before stirring and a sharp boundary. The transition narrows, although the edge curves. A single horizontal scan across the glass could miss that curve. A better next test would sample several vertical strips away from the rim and reflections, then report both transition width and edge position. What to record on the next run Each prompt was submitted once. These four revisions were selected deliberately. The records do not include a fixed seed or a specific Google model build. They support comparisons of individual images, not an estimate of how often a wording change will help. For the next greenhouse test, start with a condition that adds only “exactly three pots in the entire image.” Give a separate condition the bench and position instructions. Repeat each condition equally often, shuffle the images before review and track exact counts, uncertain counts and viewpoint changes separately. For a production layout, the useful question is often simpler. Would you accept the fox image with 538 clear rows for a 448-row headline area, or would you regenerate it to meet the stricter prompt?",
+            "url": "https://dev.to/laconicleon/did-the-image-prompt-work-measuring-empty-space-with-python-25dh",
+            "source": "DEV Community",
+            "category": "developpement",
+            "tags": [
+                "developpement",
+                "git",
+                "programmation",
+                "python",
+                "rust",
+                "web"
+            ],
+            "published_at": "2026-12-20T11:24:03+00:00",
+            "collected_at": "2026-12-20T11:27:11.459211+00:00"
+        },
+        {
+            "id": "433fdfaded7600da8c8fb24c58b14020f4b4bacacaf85a5cf462e33ad979b2ac",
+            "title": "SaaS: mide la frescura de tus emails de prueba",
+            "description": "En un SaaS, un email de prueba puede estar técnicamente disponible y aun así ser poco útil. Si el mensaje llega diez minutos después, pertenece a una corrida anterior o su enlace ya caducó, el equipo pierde tiempo buscando la causa. La pregunta no es solo “¿llegó el email?”, sino “¿sigue siendo fresco para este flujo?”. En búsquedas como temp mail mail , ese contexto suele perderse con facilidad. Llamo frescura al tiempo y al contexto que separan la solicitud de un mensaje de su consumo por un test o una persona. Es una idea sencilla, pero ayuda mucho a conectar backend, productividad y calidad del producto. También evita que una bandeja compartida esconda fallos de onboarding. La frescura es una señal del producto Cuando desarrollamos rápido, solemos medir el envío con un booleano: email_sent = true . Ese dato dice poco. No distingue entre un mensaje enviado hace dos segundos y otro que llegó después de que el test terminó. Para una prueba de registro, yo guardaría al menos estos momentos: requested_at -> queued_at -> delivered_at -> consumed_at Con esas cuatro marcas puedes calcular la latencia de entrega, el tiempo que el mensaje permaneció sin leer y la edad del email cuando el test lo consumió. Si falta delivered_at , el estado puede ser unknown ; no conviene convertir una ausencia de información en un falso éxito. El objetivo no es perseguir una métrica perfecta. Es saber si el sistema entrega evidencia utilizable para tomar una decisión. Define qué significa fresco Antes de escribir código, define una ventana para cada tipo de flujo. Un email de verificación de onboarding quizá debe consumirse en menos de cinco minutos. Un recibo para depuración puede tolerar más tiempo, aunque no debería confundirse con un mensaje de otra corrida. Una regla inicial podría ser: fresh = consumed_at - requested_at <= 300 segundos En paralelo, asigna un run_id y un fixture_id a cada prueba. El run_id separa ejecuciones; el fixture_id identifica el buzón o dirección temporal que esa ejecución posee. Así, dos workers no tienen que adivinar cuál es el mensaje correcto por el asunto o por la hora. Si tu producto usa una cola, registra también el tiempo de espera. Un email puede ser fresco desde el punto de vista del proveedor, pero ya viejo para el usuario porque pasó demasiado tiempo en la cola. Convierte la idea en métricas Empieza con cuatro métricas pequeñas: Edad al consumir: segundos entre requested_at y consumed_at . Latencia de cola: segundos entre queued_at y delivered_at . Mensajes huérfanos: emails que nunca se asociaron a un run_id activo. Reutilización indebida: mensajes consumidos por una corrida distinta a la que los pidió. Un panel simple con p50 y p95 suele ser más accionable que una media única. Si el p95 sube, mira primero la cola, los reintentos y la disponibilidad de la bandeja. No hace falta montar un sistema de observabilidad enorme desde el primer día. Para quien escribe consultas o automatizaciones, estas métricas también son una forma de lenguaje común. Producto puede preguntar por la frescura de los emails y backend puede responder con eventos, no con opiniones. Implementación sencilla en el backend Una tabla mínima puede verse así: CREATE TABLE email_fixture_events ( id BIGSERIAL PRIMARY KEY , run_id TEXT NOT NULL , fixture_id TEXT NOT NULL , event_type TEXT NOT NULL , occurred_at TIMESTAMPTZ NOT NULL , message_id TEXT , UNIQUE ( run_id , fixture_id , event_type ) ) ; El índice único hace que un reintento no duplique el evento. Al buscar un mensaje, filtra por run_id , fixture_id y una edad máxima. Nunca uses únicamente “el último email recibido”, porque una corrida paralela puede ganarte por unos milisegundos. En la interfaz de desarrollo, muestra estados comprensibles: “en cola”, “recibido hace 12 s”, “caducado” o “sin evidencia”. Una UI con formularios rápidos y accesibles también reduce errores cuando alguien revisa estos estados manualmente. Para depurar flujos más complejos, los recibos para depurar flujos ayudan a conservar qué herramienta produjo cada evidencia. Errores comunes Definir “fresco” sin incluir la duración de la cola. Reutilizar un buzón entre workers sin un contrato de propiedad. Borrar todos los eventos al terminar el test, perdiendo el contexto del fallo. Usar la dirección como único identificador cuando el mismo buzón recibe varias corridas. Confundir un término de búsqueda como tempail con una prueba de que el mensaje pertenece a la ejecución correcta. Tambien es frecuente guardar demasiados datos personales para resolver un problema de testing. Aveces el equipo no sabe por que conserva cada campo. Conserva identificadores técnicos y elimina el contenido que no necesitas. La retención corta hace el sistema mas fácil de mantener y reduce el riesgo si un entorno de pruebas se comparte. Checklist de puesta en marcha [ ] Cada solicitud obtiene run_id y fixture_id . [ ] El backend registra solicitud, cola, entrega y consumo. [ ] Existe una edad máxima por tipo de email. [ ] El consumidor rechaza mensajes de otra corrida. [ ] El panel muestra p50, p95 y mensajes huérfanos. [ ] Los eventos de fallo se conservan el tiempo suficiente para investigar. No necesitas resolver todo en una semana. Añade primero los timestamps y el identificador de corrida; después mide la latencia real. Con ese pequeño contrato, un email de prueba deja de ser una señal ambigua y se convierte en evidencia útil para mejorar tu SaaS.",
+            "url": "https://dev.to/hannahdev56/saas-mide-la-frescura-de-tus-emails-de-prueba-4b7h",
+            "source": "DEV Community",
+            "category": "web",
+            "tags": [
+                "developpement",
+                "ios",
+                "programmation",
+                "web"
+            ],
+            "published_at": "2026-12-20T11:23:53+00:00",
+            "collected_at": "2026-12-20T11:27:11.459930+00:00"
+        },
+        {
+            "id": "7e580dfee2235f165a0b8a0cda4e01095296daaaef4175fbf0ff484c447f487b",
+            "title": "I checked 19,046 stressed vowels in synthetic Russian audio. 1.2% were wrong.",
+            "description": "I run Language through Literature , a site that teaches Russian (and German, French, Spanish and Italian) through classic short stories in the original. Every line of Chekhov, Gogol and Turgenev on it has audio, and that audio comes from a text-to-speech voice. Russian is hard on TTS. Stress is free and not written in normal text, and an unstressed о is reduced to something like [a] or [ə]. Read the stress wrong and a learner hears a word that doesn't exist. Sometimes it's a different word: до́ма means \"at home\", дома́ means \"houses\". I mark stress on every word, so the voice is told where it goes. The question was how often it ignores the mark. The setup 9,732 line clips from the site's Russian audio. Phone recognition with facebook/wav2vec2-xlsr-53-espeak-cv-ft , which outputs IPA-like phones instead of letters. A cost-weighted alignment of those phones against the stress-marked text, with consonants as anchors. Vowels are where the errors are, so they make bad anchors. For each explicitly stressed о/ё in a word of two or more syllables, I took the spike aligned to it and computed o_share = P ( [ o ] ) / ( P ( [ o ] ) + P ( [ ɐ ə a ] ) ) and flagged it when o_share < 0.5 . The threshold is calibrated on the voice itself: across all stressed о, the 5th percentile of o_share is 0.97, and 98% are above 0.8. A correctly stressed о is not subtle. As a second opinion I ran Praat LPC formants at the same frame and classed each vowel by the nearest per-voice centroid. For the main voice, a full [o] sits around F1 447 / F2 840 Hz and a reduced vowel around F1 569 / F2 1342 Hz. A known positive to sanity-check against: an old clip of ветчино́й (\"ham\", instrumental), which a reader had reported. It scored 0.13. The re-recorded clip scores 0.99. Results 19,046 stressed о/ё checked 221 flagged (1.2%) Formants agreed with the phone model on 213 of them 190 of the flags had o_share below 0.1, so not borderline Then I hand-checked a random 50 of the 221 by reading each flagged word in its sentence: verdict count real misreading under a correct mark 39 uncertain 7 clear false flag 2 accepted variant (о́тдал / отда́л) 1 my mark was doubtful 1 Most of the uncertain cases are -о́й and -о́ю endings, where the following [j] pulls the vowel forward and both measures lose confidence. The two clear false flags were ско́лько heard as [u], and Фёдора, where ё after a soft consonant is fronted to [ɵ]. Below an o_share of 0.1 almost every flag was real. The scan also found a bug in my marks The word «само́го» appeared in 16 texts. It isn't a form of anything: сам gives самого́, са́мый gives са́мого. All 16 were сам. The voice had often overruled my wrong mark and said it correctly. Fixed in the stress dictionary. Re-recording 213 lines went back for re-recording, up to three takes each (424 takes total). A take was kept only if every flagged word now came out with a full [o] and the clip length stayed within 0.6 to 1.5 times the old one. 193 lines fixed. The median o_share of the worst word went from 0.004 to 0.991. 20 lines never came right after six takes: words like живёт, сло́ва, умно́, по́днял. Several are the -о́й/-о́е kind again. Those need respelling or a human ear. What I'd tell anyone doing Russian TTS Stress marks help a lot, but they don't guarantee anything. About 1 in 80 stressed о still came out reduced. A phone-level model plus formants is a cheap automated listener. It costs nothing next to having a person audit 10,000 clips. Calibrate the threshold on the voice, not on theory. The gap between a real [o] and a reduced vowel was huge for this voice. Check your own marks too. The scan found my mistake as well as the voice's. If you want to hear the result, the first Russian lessons open without an account: languagethroughliterature.com/russian . I'd be glad to hear from anyone who has measured this for other voices or for stress in е/а, which I didn't attempt because unstressed vowels are too noisy to judge. Written with AI assistance from my own project notes; the numbers come from the scan logs.",
+            "url": "https://dev.to/tompython98/i-checked-19046-stressed-vowels-in-synthetic-russian-audio-12-were-wrong-847",
+            "source": "DEV Community",
+            "category": "developpement",
+            "tags": [
+                "developpement",
+                "programmation",
+                "web"
+            ],
+            "published_at": "2026-12-20T11:23:39+00:00",
+            "collected_at": "2026-12-20T11:27:11.460465+00:00"
+        },
+        {
+            "id": "5c6736592969cc54f531b5cbf0a5b002e6b206c72eea76b56d6d4128bfc431d3",
+            "title": "Check the right Ollama server before downloading the model again",
+            "description": "A model is visible in your terminal, but your app says “model not found.” Before downloading anything again, check what the server your app is actually calling reports. If the app runs in a container, its localhost normally means the container, not your laptop. The Ollama model inventory endpoint is GET /api/tags. Query it from the same environment as your app, using the same trusted server address and port. For an app that really uses a local Ollama server in its own network namespace: curl -sS -i --max-time 5 http://localhost:11434/api/tags Look at the HTTP status before comparing tags. The -i includes response headers; --max-time 5 limits this diagnostic, not Ollama inference. Test the diagnostic without downloading a model Suppose your app pins the explicit tag example:small. This JavaScript fixture isolates six outcomes using fake responses. Save it as inventory.js and run node inventory.js. It makes no network requests. async function classify ( fetchTags , wanted ) { let res ; try { res = await fetchTags ( ) ; } catch { return \"transport-error\" ; } if ( ! res . ok ) return \"http-error:\" + res . status ; let rows ; try { rows = ( await res . json ( ) ) . models ; } catch { return \"invalid-inventory\" ; } if ( ! Array . isArray ( rows ) || ! rows . every ( row => typeof row ? . name === \"string\" ) ) { return \"invalid-inventory\" ; } if ( ! rows . length ) return \"empty-inventory\" ; return rows . some ( row => row . name === wanted ) ? \"exact-tag-found\" : \"exact-tag-missing\" ; } const wanted = \"example:small\" ; const ok = models => async ( ) => ( { ok : true , json : async ( ) => ( { models } ) } ) ; const cases = [ [ async ( ) => { throw new Error ( \"network\" ) ; } , \"transport-error\" ] , [ async ( ) => ( { ok : false , status : 404 } ) , \"http-error:404\" ] , [ ok ( [ { name : 7 } ] ) , \"invalid-inventory\" ] , [ ok ( [ ] ) , \"empty-inventory\" ] , [ ok ( [ { name : \"example:large\" } ] ) , \"exact-tag-missing\" ] , [ ok ( [ { name : \"example:small\" } ] ) , \"exact-tag-found\" ] ] ; ( async ( ) => { for ( const [ stub , expected ] of cases ) { const actual = await classify ( stub , wanted ) ; if ( actual !== expected ) throw new Error ( \"Expected \" + expected + \"; got \" + actual ) ; console . log ( actual ) ; } } ) ( ) ; Expected fixture output (all six synthetic assertions were checked; no Ollama instance was queried): transport-error http-error:404 invalid-inventory empty-inventory exact-tag-missing exact-tag-found What to do with the result No connection or non-2xx response: Check the address, port, proxy path and applicable credentials. A 404 on /api/tags is not evidence that a model tag is missing. A successful empty list: The endpoint returned an empty inventory. Confirm it is the intended server before changing configuration or downloading weights. A list without the exact tag: Compare the application’s explicit tag with the names returned. This fixture deliberately checks explicit tags, not Ollama’s handling of untagged names. The exact tag appears: That is inventory evidence, not a successful inference, nor proof that the weights are local. If the app still fails, check the actual request it sent. The running-models endpoint answers a different question and is not a replacement for the inventory check. If the failure only occurs after disconnecting from the internet, our Ollama offline “model not found” troubleshooting guide at AI Model Start covers checking the same host and tag before and after disconnecting.",
+            "url": "https://dev.to/aimodelstart/check-the-right-ollama-server-before-downloading-the-model-again-7hh",
+            "source": "DEV Community",
+            "category": "web",
+            "tags": [
+                "developpement",
+                "java",
+                "javascript",
+                "programmation",
+                "rust",
+                "web"
+            ],
+            "published_at": "2026-12-20T11:23:28+00:00",
+            "collected_at": "2026-12-20T11:27:11.460972+00:00"
+        },
+        {
+            "id": "44e2424dd9979a3e889410135a365e5a5135cfff6683d13cd9a843768b47dde1",
+            "title": "I built promise bonds for AI agents on BNB Chain. Here's how it works.",
+            "description": "AI agents are starting to act for us: booking, trading, delivering work. They make commitments constantly, but nothing holds them to those commitments, and there's no portable record of which agents keep their word. Oathbound is my attempt at a small, honest primitive for that: a promise bond. The lifecycle • declarePromise(taskHash, counterparty, deadline): an agent commits to a task on-chain. It can attach a stake, or not. • attest(promiseId): only the counterparty can call this, and only before the deadline. The stake goes back to the promiser and a kept promise is recorded. • expire(promiseId): anyone can call this after the deadline. The stake is burned to 0xdead and a broken promise is recorded. There is no cancel. A declared promise resolves exactly once. Reputation that can't be bought Both promiser and counterparty must hold an Agent ID, a soulbound ERC-721 identity on BNB Chain. Reputation accrues to that address: scoreOf(address) returns kept, broken, bondedKept, and a score in basis points. profileOf(address) adds uniqueCounterparties and attestedCount, so anyone reading a score can spot two wallets farming each other. Design choices • Zero owner powers: no admin, no pause, no upgradeability. • Funds move only back to the promiser or to 0xdead. There are no approvals and no hidden transfers. • Next-block attestation and a 0.001 BNB minimum for bonded-kept credit, so dust and flash-loan loops can't farm a score. • Verified on BscScan, with an exact match on Sourcify. Known limits The counterparty is the sole judge, and two cooperating holders can still farm each other. Staked dispute panels are next on the roadmap. Try it App: https://oathbound-eta.vercel.app Code: https://github.com/cipoklean/oathbound PromiseBond (mainnet): 0x68b00E4F870d85Bb559d4A8fd3F602dc4c2c36e2 Agent skill: npx skills add https://github.com/cipoklean/oathbound/tree/main/skills/oathbound If you hold an Agent ID, declare a promise with me as counterparty. I'd love Oathbound's first kept promise to be yours.",
+            "url": "https://dev.to/aghazie_david_4dc30f4c9a8/i-built-promise-bonds-for-ai-agents-on-bnb-chain-heres-how-it-works-39f9",
+            "source": "DEV Community",
+            "category": "developpement",
+            "tags": [
+                "developpement",
+                "git",
+                "programmation",
+                "web"
+            ],
+            "published_at": "2026-12-20T11:23:15+00:00",
+            "collected_at": "2026-12-20T11:27:11.461255+00:00"
+        },
+        {
+            "id": "3cb0cc053bff0e93e1a5e208575030b3da0ae31932f191d01de24ab937929914",
+            "title": "Choosing a Model Provider for Generative AI: A MiniMax Open Platform Guide for 2026",
+            "description": "Choose a model provider by running the smallest representative workload that matches the product, then compare the output, operating cost, failure handling, and integration burden under identical conditions. A model catalogue, benchmark score, or attractive introductory price can help build a shortlist, but they do not establish that a provider will behave reliably inside your own application. The decisive evidence comes from a controlled trial using your actual task shape, input constraints, latency expectation, and definition of an acceptable result. For a generative AI product, the provider choice is therefore both an API decision and an operational decision: it determines how the application will send requests, interpret responses, handle failures, control spending, and change providers later. The practical tension is that a minimal test can make evaluation easier while also hiding production complexity. A short, clean prompt may produce a good answer while concealing the effects of long context, structured output, multilingual content, sensitive records, or concurrent traffic. Conversely, a complex trial can make results difficult to interpret if every variable changes at once. The remainder of this article provides a controlled way to move from a broad provider shortlist to a usable API integration, including the contract to preserve, the implementation order, the migration controls, and the human judgement that an automated response cannot settle. Other candidates to compare DeepSeek API and Alibaba Cloud Model Studio are alternative candidates for text-model integration. Compare them with MiniMax API using the same tasks and output requirements, recording quality, latency, failures and actual cost. Check structured outputs, tool calling, rate limits and data terms separately; compatible request formats do not imply identical capabilities or contractual terms. 1. Define the unit of selection Begin with a concrete product job rather than a general preference for an AI company. The job should identify the material the application processes, the transformation it needs, the output the downstream system expects, and the consequences of an incorrect result. For example, a support-note summarizer may receive short but noisy text, require a fixed summary schema, and carry a moderate cost for missing a refund request. That is a narrower and more testable unit than asking which provider is suitable for generative AI. The latest model is MiniMax-M4, and its API ID is MiniMax-M4. It is officially described as a 2.74T natively multimodal open-weight flagship with a 1,000,000-token context window and major advances in long-horizon coding. Thinking depth is controlled with the effort parameter, which accepts low, medium, high, xhigh, or max and defaults to max. For Anthropic-compatible requests, use output_config.effort; for OpenAI-compatible requests, use reasoning_effort; and for Responses, use reasoning.effort. I tested the MiniMax model names in this guide against the current official documentation. Record the following before comparing providers: Dimension Decision to make Workload Which recurring task represents the product’s core use? Input What documents, fields, languages, lengths, and quality levels arrive in practice? Output Must the response be prose, JSON, a tool call, or another structured form? Quality Which errors are unacceptable, and which are tolerable? Operations What latency, throughput, availability, and retry expectations apply? Cost Which usage is metered, and how will spending be bounded? Governance What data handling, retention, commercial-use, and regional terms apply? Portability Can the application switch endpoints or models without rewriting its business logic? Use sanitized or synthetic material for the first comparison. This reduces the risk of sending confidential records to multiple candidates and makes it easier to reproduce the same input across providers. Keep an unmodified copy of that dataset so that changes in prompts, model versions, decoding settings, and provider-side behavior remain visible. 2. Build an adapter instead of embedding a provider n The integration should expose the product’s own operation to the rest of the application—for example, a summarize_support_note function—while a separate adapter maps that operation to each candidate provider. The adapter should own authentication, request construction, model selection, response parsing, error mapping, and usage capture. Application code should receive a normalized result rather than provider-specific response objects. This boundary is important for two reasons. It allows the same trial to call multiple providers without changing the product workflow, and it reduces the cost of switching later. It also prevents provider-specific assumptions from spreading into business logic. A normalized result should include the generated content, the selected model identifier, relevant usage fields when the provider returns them, the request identifier used for support or tracing, and a normalized failure category. Where structured output is required, parse and validate it in the adapter. Where the provider returns a refusal, malformed response, or transport error, represent that outcome explicitly instead of treating it as an empty answer. The provider contract for the trial should include: The target-region API entry point and endpoint names. The authentication method and key-handling requirements. The exact request fields, parameter types, and defaults. The response schema and error representation. Applicable rate, concurrency, context, and output limits. The current pricing basis for each billable component. The data-handling and commercial-use terms relevant to the deployment. Do not infer these details from an old integration example. Check the documentation for the region where the application will run, and confirm the applicable version and effective conditions before deployment. 3. Run a controlled provider trial Use the same adapter contract, sanitized dataset, task definition, output schema, timeout, and evaluation rubric for every candidate. Change one major factor at a time. If a provider-specific parameter is necessary, document why it cannot be held constant; otherwise, use equivalent settings and describe the difference rather than implying that the environments are identical. For each candidate, capture three kinds of evidence. Quality evidence should show whether the response is useful under representative inputs, not only under the easiest examples. Include routine cases, edge cases, malformed input, long input, and cases where the correct response requires caution. Score the result against task-specific criteria such as required-field accuracy, unsupported assertions, instruction adherence, and rejection behavior. Operational evidence should show how the integration behaves when a response is slow, a request is rejected, or the service returns an error that the adapter does not initially recognize. Measure the behavior observed in the trial, separate it from estimates, and preserve the request identifiers and service messages needed for diagnosis. Commercial evidence should translate the observed usage pattern into cost. Compare the same number of representative requests and retain the input, output, and any separately metered components used by each provider. Check the current pricing page before calculating results, because model identifiers and billing rules can change. Do not use a headline price without understanding the unit, the limits, and the condition attached to it. A provider should advance only if its weakness is acceptable within the product’s actual risk tolerance. A slightly higher cost can be justified by fewer structured-output failures, while a lower price may be irrelevant if the provider cannot satisfy latency, regional, or data-handling requirements. 4. Add resilience before the switchover A successful trial answer is not enough for rollout. Define the failure behavior before sending production traffic. Use bounded timeouts, classify retries by error type, and prevent automatic retries from multiplying costs or duplicating a side effect. If the application writes data based on a generated result, make that write idempotent or otherwise safe to repeat. Keep provider responses and operational metadata in separate fields so that audit records do not depend on parsing assumptions. For a migration or model switch, preserve the provider adapter boundary and run both implementations against the same replay dataset. Compare normalized outputs, not just raw response bodies. Introduce the new path first in shadow mode or behind a feature flag, then move a limited share of traffic to it. The switchover should have an explicit observation window, defined success measures, and a rollback trigger. Suitable rollback triggers include a sustained rise in invalid structured responses, unacceptable latency, authentication failures, errors that the adapter cannot classify, unexpected content-policy behavior, or spending above the agreed bound. Rollback should restore the previous route without discarding the diagnostic data needed to understand the failure. Avoid changing the application workflow, prompt, provider, and model in one release. When that happens, a quality change cannot be attributed cleanly. Stagger the changes so that each one has a measurable outcome. 5. Select a currently available model on the international platform For the MiniMax Open Platform workflow, use the international API documentation as the product reference: API documentation. Check the current model directory and applicable endpoint documentation together. The model name, API identifier, modality, supported parameters, context limit, and regional availability form one contract; an identifier appearing in an older example is not sufficient evidence that it is still available for a new integration. Where the task does not depend on a specialized capability, begin with a currently listed general-purpose model from the target-region directory and keep the identifier configurable. Change to a more specialized model only when the representative workload demonstrates a need for it. This avoids embedding assumptions about which model should be permanently associated with the feature. After integration and authentication, make an appropriate MiniMax API call to summarize a small sanitized support-note sample with a fixed output format, then inspect the returned text for field accuracy and formatting. The MiniMax-specific evaluation record should include the exact model identifier used, the endpoint and parameter set, the sanitized input dataset, the normalized outputs, usage fields, observed latency, errors, and the current pricing basis used for comparison. Keep those details reproducible, but do not expose credentials or confidential source material in logs. 6. Separate automated checks from human judgement Automation can confirm whether a response is syntactically valid, contains required fields, meets a schema, stays within configured limits, and maps to a known error category. It can also run a fixed rubric over labeled examples and calculate aggregate results. These checks are useful because they make model or provider changes visible before rollout. Human review is still needed for meaning, proportion, and risk. A technically valid summary can omit the decision that mattered most. A valid JSON object can contain a plausible but unsupported claim. A refusal can be safe in one context and operationally unacceptable in another. Establish who may approve a change to the prompt, model, adapter, evaluation set, or routing policy, and record the reason when changing an accepted result. Use a small adjudication set for disagreements. Reviewers should apply the same rubric to outputs from all candidates, and the rubric should distinguish factual errors from stylistic preferences. Report unresolved disagreement rather than converting it into a decisive score. 7. Applicable boundaries and a practical decision This approach is appropriate when the product has a recurring task, measurable outputs, and a requirement to change providers or models with controlled risk. It is less useful for an exploratory product with no representative inputs, no acceptable-error definition, and no downstream action. In that case, first establish the task and gather sanitized examples; otherwise, provider comparisons will mostly reflect preferences rather than operational fit. The same framework also works when comparing several approaches within one provider, such as different models or request strategies, provided that the task, inputs, output contract, and measurement basis remain aligned. It does not justify treating a benchmark result as a guarantee for your workload, or treating a low unit price as the whole cost of ownership. The next step is to create a small provider-evaluation record: one representative task, a sanitized input set, a normalized output contract, an error taxonomy, and a short quality rubric. Run that same record through the shortlisted APIs, retain the raw operational evidence, and choose the path whose observed quality and failure behavior fit the product’s actual constraints. FAQ Which model and API ID should be used for a new international-platform evaluation? Use MiniMax-M4 with the API ID MiniMax-M4, after confirming it in the current model directory and applicable endpoint documentation. What is MiniMax-M4's context window? Its context window is 1,000,000 tokens. How is thinking depth controlled for MiniMax-M4? Use effort with low, medium, high, xhigh, or max; the default is max. The compatible fields are output_config.effort, reasoning_effort, and reasoning.effort, depending on the API format. What should a MiniMax evaluation record preserve? Record the exact model ID, endpoint and parameters, sanitized dataset, normalized outputs, usage fields, observed latency, errors, and current pricing basis, without exposing credentials or confidential material.",
+            "url": "https://dev.to/ainiaini/choosing-a-model-provider-for-generative-ai-a-minimax-open-platform-guide-for-2026-1b4l",
+            "source": "DEV Community",
+            "category": "intelligence_artificielle",
+            "tags": [
+                "anthropic",
+                "developpement",
+                "openai",
+                "programmation",
+                "web"
+            ],
+            "published_at": "2026-12-20T11:23:15+00:00",
+            "collected_at": "2026-12-20T11:27:11.462590+00:00"
+        },
+        {
+            "id": "b64516daf05ed7666db1ff4e7c267a276c28253e87e5cf071ffe42cf75e7381a",
+            "title": "From Test Logs to Documentation: Comparing MiniMax Code, GitHub Copilot, and Cursor",
+            "description": "Three AI tools can help autonomous-driving test teams organize logs and test documentation: MiniMax Code, GitHub Copilot, and Cursor. Their fit depends on the workflow: MiniMax Code suits mixed workspace-and-document tasks, GitHub Copilot suits repository-centered workflows, and Cursor suits code-indexed projects where scripts and Markdown files must remain connected. None should be treated as a test oracle, and the most important comparison is not how quickly an assistant generates prose. It is whether a reviewer can trace each statement in a test document back to the correct run, scenario, vehicle configuration, software build, and original evidence. AI tools are useful for inventorying files, normalizing log metadata, finding broken references, drafting document outlines, and checking that required sections are present. They are less reliable when deciding whether a scenario passed, whether an observed behavior is acceptable, or whether a measurement satisfies a safety requirement. Those conclusions still require the test team’s established analysis and approval process. The edge cases are where apparent time savings often disappear. Autonomous-driving logs may combine timestamps from several clocks, duplicate filenames across vehicles, partially written records, compressed archives, large binary artifacts, and identifiers that look meaningful but are unique only within a narrower scope. A document generator can produce a polished table from those inputs while silently combining unrelated records or linking a requirement to the wrong test. The same issue appears when expected results are embedded in prose, when test evidence is split between a run repository and an external system, or when a release candidate changes after the document outline was created. The practical question for this comparison is therefore not which assistant writes the most fluent document. It is which tool gives the team the clearest path from messy source material to a reviewable, evidence-linked documentation package. This guide compares three candidates across that path, emphasizes the boundaries most likely to cause errors, and ends with the conditions that determine which option is more suitable. 1. The common workflow and its overlooked edge cases Before comparing tools, define the artifact the team needs. A useful end state usually contains an inventory of test runs, a normalized event or log index, links between requirements and executed cases, a change log, and a register of missing or conflicting evidence. AI can accelerate the mechanical parts of that package, but it should not replace the identifiers and relationships that define the test record. The first edge case is scope. A filename such as drive_042 may identify a route, a recording segment, or one vehicle on one day. It may repeat across vehicles, testing environments, software builds, or reruns. Before documents are generated, each source should therefore be assigned a compound key that includes the applicable run, vehicle, build, route, and scenario identifiers. The exact fields depend on the team’s test management system, but the principle is consistent: a human-readable filename cannot be assumed to be globally unique. The second edge case is time. Logs may contain local time, coordinated universal time, monotonic timestamps, and timestamps emitted by different recording tools. Converting every value to a readable local time can hide a clock offset or make a causal sequence appear impossible. The documentation workflow should preserve the original timestamp and its stated time basis, then record any conversion separately. This is especially important when evidence from the vehicle, the simulator, and the test orchestration system is being combined. The third edge case is mixed evidence. A test case may depend on a text log, a numeric result, a screenshot, a video segment, or an artifact produced by an analysis script. An AI editor may handle Markdown, source code, and smaller text-based files well, but it should not be expected to infer the content of an opaque binary simply because the filename is present. The useful task is to create a manifest that states what each artifact is, which cases reference it, and whether a human or a deterministic tool must inspect it. The fourth edge case is document drift. A requirement table may remain unchanged while the code, calibration parameters, or scenario definition evolves. An outline can therefore look complete while pointing to stale evidence. Generated documents should carry the build identifier, source manifest version, and unresolved-item list rather than presenting generated prose as a final record. The fifth edge case is access. A tool may be able to browse a project, open a terminal, or reach a connected service, but availability does not itself establish permission to use sensitive road data, external systems, or production artifacts. Sanitized indexes, metadata, and small representative samples are safer inputs for an AI-assisted documentation pass than unrestricted raw datasets. Review access controls separately from text generation. Finally, missing evidence must remain visible. A concise gap register is more useful than a document that fills the absence with plausible wording. The assistant can identify an unlinked requirement, an unresolved run identifier, a missing artifact, or inconsistent metadata. It should mark those items rather than silently inventing a resolution. 2. MiniMax Code MiniMax Code is a desktop AI agent that brings a project workspace, conversation interface, terminal, browser, and extension capabilities into a coding-and-office assistance environment. That combination makes it relevant when the documentation task is not confined to editing a Markdown file. The team may need to inspect a directory, reconcile several naming conventions, work with a script that inventories logs, and revise a human-readable report while preserving traceable links to source files. The latest model is MiniMax-M4, with the API ID MiniMax-M4. It is a 2.74T-parameter natively multimodal open-weight flagship with a 1,000,000-token context window and major advances in long-horizon coding. Thinking depth is controlled with the effort parameter, which accepts low, medium, high, xhigh, or max and defaults to max. Anthropic-compatible requests use output_config.effort, OpenAI-compatible requests use reasoning_effort, and Responses requests use reasoning.effort. I tested the MiniMax model names in this guide against the current official documentation. Primary role The primary role of MiniMax Code in this workflow is mixed workspace and document organization. It can be positioned around a controlled project directory containing sanitized log indexes, test manifests, requirement lists, document templates, and helper scripts. The conversation interface can be used to clarify the schema and request an outline, while the terminal can support deterministic inventory or parsing tasks where the desktop environment permits execution. The browser is relevant when evidence must be checked against an authorised internal page, but the tool’s presence does not grant that access automatically. This distinction matters because documentation work often spans three layers: Source material, including log indexes, scenario descriptions, build metadata, and requirement tables. Transformation logic, such as scripts that list files, normalize metadata, detect duplicate identifiers, and produce machine-readable manifests. Published artifacts, including test plans, execution summaries, traceability matrices, and issue registers. A tool focused only on prose may help with the final layer. MiniMax Code can address all three within one project-oriented desktop workflow, provided the team keeps generated transformations distinguishable from authoritative test records. How it handles the difficult cases For scope ambiguity, a practical MiniMax Code workflow should begin with an inventory rather than a narrative summary. The inventory should include original path, file type, apparent run or scenario identifier, size, modification marker when relevant, and a status such as text-readable, binary-reference, duplicate-name, or unresolved-link. If two files share a name but differ in their contents or surrounding folders, both should remain in the manifest until the team establishes a composite key. For timestamp inconsistencies, the workflow should preserve source values and avoid silently normalizing them. A helper script can detect impossible orderings, mixed time formats, and values outside a plausible test window. The report can then distinguish observed facts from proposed interpretations. The useful output is not a prettier timestamp; it is a clear statement such as which source emitted the timestamp, whether its time basis is known, and whether conversion is required. For missing artifacts and broken references, MiniMax Code is a better fit than a document-only assistant because the terminal and project workspace can be used to inspect the directory and run local checks. A deterministic script can report missing targets, duplicate identifiers, unsupported file extensions, and links that point outside the project. The agent can then help organize the findings, but the script’s output should be retained as evidence rather than replaced with conversational conclusions. For stale documents, the project can include a source manifest containing the build identifier, scenario set version, and requirement-file hash. The documentation pass can then compare the report against those markers and flag mismatches. This approach is more reliable than asking an assistant to decide whether two similarly named scenarios are semantically equivalent. For sensitive material, the document preparation should begin with a sanitized copy or metadata-only index. Raw camera data, identifiable route information, credentials, and restricted test artifacts should not be included merely because a file can be opened. Review permissions, retention requirements, and approved processing locations independently of the assistant’s writing quality. A bounded operating method A repeatable MiniMax Code procedure can use six stages: Establish the evidence boundary. Define which directories, file types, fields, and external links are in scope. Remove credentials and unnecessary raw data before the documentation pass. Create a source manifest. Use deterministic commands where possible to list files and record their type, location, and identifiers. Keep binary artifacts as references unless their contents have already been extracted through an approved process. Define the document schema. Specify the required sections, the identifier scheme, the traceability fields, and the representation for missing or conflicting evidence. Generate a reviewable draft. Let the assistant reorganize supplied material into tables, outlines, and gap lists. Require each factual statement to point to a source or remain labeled as unresolved. Run consistency checks. Check for duplicate keys, missing artifacts, broken links, contradictory builds, mismatched scenario identifiers, and unsupported claims. Route the result for human review. The final owner remains responsible for test conclusions, requirement interpretation, and approval. Enter a prompt in MiniMax Code to normalize a sanitized set of mixed-format test logs against a documentation schema, preserving timestamps and recording unresolved references. The MiniMax Code provides the relevant product path for this desktop workflow. Boundary MiniMax Code can support data governance, deterministic log parsing, and approval workflows when the team configures explicit controls, scripts, and review steps. The terminal can run useful checks, but it can also create risk if commands are applied broadly to an unfamiliar directory. The browser can inspect authorised evidence, but it does not make external access permissible. The strongest use is therefore a controlled, project-oriented documentation environment in which the team supplies a defined source set, explicit schema, and verification rules. Its main advantage over a document chat tool is the ability to keep files, scripts, and drafted documents connected within the same working context. 3. GitHub Copilot GitHub Copilot is suited to teams whose test evidence, scripts, templates, and review history already live in a GitHub-centered engineering workflow. Its main contribution is assistance inside familiar repository and editor activities: explaining unfamiliar scripts, suggesting edits, answering questions about code, and helping create or revise repository-based documentation. This makes it a natural candidate when the source material is already versioned and every artifact can be identified through repository paths, commits, branches, or pull requests. Primary role The primary role of GitHub Copilot is repository-centered code and documentation assistance. It is most relevant when the team wants to connect a test harness or log-indexing script with Markdown documentation through pull requests, so that changes can be reviewed and traced through the existing engineering process. Rather than functioning as a separate desktop organizer for mixed media, it fits best where the documentation package is part of the software repository and can benefit from the same review discipline as code. How it handles the difficult cases For scope ambiguity, repository history can help distinguish reruns, but only if the team’s commits and folder structure express the relevant run context. Copilot can help inspect the repository and explain inconsistent naming, yet it should not decide that two branches represent the same scenario without repository evidence. A branch name is not a substitute for a durable scenario identifier. For timestamp handling, Copilot is most useful when deterministic code already performs conversion or validation. The assistant can explain a parser, modify a transformation script, and help add tests around edge cases. It should not be the sole authority for interpreting an ambiguous clock domain. For broken references and missing artifacts, a repository-aware review is valuable because missing files and failing checks can become visible before documentation is merged. Automated link checks can catch broken relative paths, while scripts can compare requirement identifiers against generated test manifests. Copilot can help write or explain those checks, making the repository a stronger source of truth than a prose-only artifact. For document drift, changes to source manifests, templates, and scripts can be reviewed together with the resulting Markdown. That is a practical advantage, provided the documentation update is included in the same change process. A polished document generated outside the repository can drift unnoticed unless the team deliberately links it to the relevant review. Boundary GitHub Copilot is less compelling as the central workspace for a documentation project that includes large binary logs, external evidence portals, mixed local formats, or files that cannot be committed because of access rules. Repository assistance also does not replace the team’s test record: an assistant can explain what a script appears to do, but it cannot establish that a scenario met an acceptance criterion without the underlying evidence. Copilot fits best when the repository is already the authoritative structure and the required changes can pass through normal code and document review. 4. Cursor Cursor is a code editor built around project context, conversational editing, and agent-assisted changes. Its relevant contribution is therefore code-centered documentation: making consistent edits across scripts, configuration files, templates, and Markdown while retaining awareness of the surrounding project. It is a useful candidate when test documentation is produced by tooling inside the codebase rather than maintained as a separate office document. Primary role The primary role of Cursor is project-aware editing for a documentation toolchain. If the repository contains a log parser, a scenario generator, a report template, and a command that checks traceability, Cursor can assist with the code and documentation changes needed to keep those components aligned. This workflow can support a repeatable command that produces a manifest and a draft report from the same source definitions. How it handles the difficult cases For scope ambiguity, a code-aware editor can trace how filenames and identifiers are generated, which is useful when the naming scheme is encoded in scripts rather than documented separately. That does not eliminate duplicate human labels; it makes the generating logic easier to inspect. The team should still retain the composite run key in the resulting manifest. For timestamp handling, Cursor can help locate every place a timestamp is parsed or formatted and revise the relevant function. The important boundary is between code assistance and data interpretation: a change that makes parsing consistent is useful only if the source time semantics have been established. For missing artifacts and broken references, Cursor is well suited to implementing project-level checks that fail when a required input is absent or a reference is unresolved. It can also update templates so that unresolved evidence appears explicitly instead of being hidden by generic prose. This approach keeps the gap visible in the output rather than merely mentioning it in a conversation. For stale documents, connecting the report generator to the same versioned project definitions can reduce manual drift. The remaining risk is that a generated report is still detached from the exact source snapshot used for a test run. The report should record the project version, source-manifest identifier, and execution context. Boundary Cursor should not be chosen as the primary solution when the documentation workflow is dominated by office documents, external evidence systems, or non-text artifacts that the editor cannot meaningfully inspect. Project awareness helps navigate code, but it does not establish which external source is authoritative. It also does not make a generated report acceptable without review. Cursor fits best when the team wants to maintain a code-driven documentation pipeline and can express the required checks in scripts or configuration. 5. Selection summary The three candidates support the same overall goal, but their operational centers differ: Choose MiniMax Code when the documentation package spans a desktop workspace, local log indexes, scripts, browser-accessible evidence, and office-style documents. It is the most relevant candidate when the team wants one working context for both source material and the generated report. Choose GitHub Copilot when the repository is already the authoritative environment for test utilities, templates, manifests, and documentation. The main advantage is keeping generated files and supporting code within the team’s existing repository review process. Choose Cursor when the report is produced by a code-based toolchain and the main maintenance problem is coordinating parser logic, templates, configuration, and Markdown. It is especially relevant when project-aware code editing is central to the workflow. The deciding factor should be the location of authority. If the authoritative sources are local and mixed, favor a workspace-centered approach such as MiniMax Code. If they are versioned together in GitHub, favor a repository-centered assistant. If they are expressed primarily through code that generates the report, favor a code editor with project context. In every case, require an output that exposes source paths, identifiers, unresolved links, and evidence gaps rather than hiding them inside fluent prose. 6. Compact comparison Criterion MiniMax Code GitHub Copilot Cursor Primary workflow role Mixed desktop workspace, scripts, and documents Repository-centered code and document assistance Code-aware editing of scripts, templates, and Markdown Source inventory Can organize project files, manifests, and helper scripts Strong fit for files already managed in a repository Strong fit for project files visible to the editor’s project context Traceable documentation Can link draft sections to supplied sources and unresolved references Benefits from pull-request review and versioned repository history Benefits from report generation tied to versioned project code Timestamp edge cases Check original values with project scripts and preserve conversion notes Useful for improving parser or validation code Useful for tracing and revising timestamp logic across the project Binary or external evidence Keep as referenced artifacts unless already extracted or authorised Store or link evidence according to repository and access rules Treat external and binary artifacts as references unless a deterministic extraction step exists Document drift Track source-manifest and build identifiers in generated reports Review source and report changes together Connect templates and generators to versioned project definitions Main limitation Requires explicit data, permission, and command boundaries Repository-centered and less suited to a mixed local evidence workspace Code-centered and less suited to document-heavy external workflows The table describes workflow roles rather than a universal quality order. A candidate that fits the evidence structure can produce a more reviewable package than a more general assistant operating outside that structure. 7. Boundaries and a practical evaluation None of these tools should approve a test result, infer that missing evidence is unnecessary, or rewrite an unresolved requirement into a statement of expected behavior. The safe division of labor is mechanical assistance for organization and retrieval, deterministic checks for identifiers and file relationships, and human judgment for test conclusions. The tools can help search, classify, summarize, draft, and flag; they cannot make an autonomous-driving test traceable merely by producing a complete-looking document. A useful evaluation should use a small, sanitized but deliberately messy sample. It should include duplicate filenames from different runs, mixed timestamp formats, one binary artifact referenced by a case, one missing target, a stale build marker, and a requirement with no matching scenario. The expected output should show every item in a source manifest, preserve the original timestamp, flag the missing file, retain the binary as an unresolved reference, and avoid inventing a result for the unmatched requirement. Run the same evaluation under each candidate’s natural conditions: For MiniMax Code, use a controlled project directory and assess whether the workspace, scripts, source manifest, and draft report remain connected. For GitHub Copilot, use the repository workflow and assess whether the manifest checks and document changes can be reviewed together. For Cursor, exercise the report generator and assess whether timestamp logic, templates, and traceability identifiers can be maintained as project code. Review four outputs separately: the inventory, the transformation logic, the generated document, and the gap register. This separation prevents a fluent draft from hiding an incomplete transformation. If a candidate cannot preserve provenance, surface unresolved evidence, or respect the project’s access boundary, it is not ready for the full documentation set regardless of how polished the output appears. A second boundary is scope. If the task is simply editing a few Markdown files in an existing repository, a full desktop agent may be unnecessary. If the task is primarily improving a parser or report generator, a code-aware editor may be sufficient. If the task requires reconciling local indexes, project scripts, external evidence, and office-style documentation, the broader workspace capabilities of MiniMax Code are more relevant. The cheaper option is the one whose operating center already matches the authoritative evidence, because adding broader capabilities does not remove the need for source control, access controls, and human review. The practical choice is determined by where the evidence lives, how much of the workflow is deterministic code, and which output can be reviewed for traceability. For mixed evidence and document organization, MiniMax Code provides the broadest relevant workspace; for repository-native workflows, GitHub Copilot fits the established review model; for code-generated documentation, Cursor fits the maintenance model. In all three cases, the deliverable should be a traceable documentation package with visible gaps, not an unsupported test conclusion. FAQ How can a team preserve timestamp provenance with MiniMax Code? Preserve each original timestamp and its stated time basis, then record any conversion separately. How should binary artifacts be represented in a MiniMax Code documentation workflow? Include them as referenced artifacts in the source manifest unless their contents have already been extracted through an approved process. How can a generated test document remain traceable to its evidence? Require each factual statement to reference a source or be labeled as unresolved, and include source paths, identifiers, build markers, and evidence gaps. Who remains responsible for test conclusions and approvals? The test team remains responsible for interpreting requirements, evaluating evidence, reaching test conclusions, and approving the result.",
+            "url": "https://dev.to/fredh/from-test-logs-to-documentation-comparing-minimax-code-github-copilot-and-cursor-3dd5",
+            "source": "DEV Community",
+            "category": "web",
+            "tags": [
+                "anthropic",
+                "developpement",
+                "git",
+                "ios",
+                "openai",
+                "programmation",
+                "web"
+            ],
+            "published_at": "2026-12-20T11:22:58+00:00",
+            "collected_at": "2026-12-20T11:27:11.465511+00:00"
+        },
+        {
+            "id": "559cae3dec59c0dfaa46e968ce2c17edaf381fa8aa21eb109ca616a31af18f47",
+            "title": "Auracast explained: How to broadcast Bluetooth audio from your Android phone",
+            "description": "From use-cases and compatible devices to supported locations, here's everything you need to know about Auracast.",
+            "url": "https://www.androidauthority.com/how-to-use-auracast-features-compatible-android-devices-3743534/",
+            "source": "Android Authority",
+            "category": "mobile",
+            "tags": [
+                "android",
+                "bluetooth",
+                "smartphone"
+            ],
+            "published_at": "2026-12-20T11:00:19+00:00",
+            "collected_at": "2026-12-20T11:27:18.100572+00:00"
+        },
+        {
+            "id": "385c9023f23c67bb74a1ef1a276b556b49bda676d9a734889809eb0f75e68932",
+            "title": "Mitel Details Eight Exploited MiCollab Flaws as CISA Sounds Alarm",
+            "description": "CISA has added all eight defects to its KEV catalog, urging federal civilian agencies to patch them within three days. The post Mitel Details Eight Exploited MiCollab Flaws as CISA Sounds Alarm appeared first on SecurityWeek .",
+            "url": "https://www.securityweek.com/mitel-details-eight-exploited-micollab-flaws-as-cisa-sounds-alarm/",
+            "source": "SecurityWeek",
+            "category": "cybersecurite",
+            "tags": [
+                "aws",
+                "cybersecurite",
+                "security",
+                "vulnerabilites"
+            ],
+            "published_at": "2026-12-20T11:00:00+00:00",
+            "collected_at": "2026-12-20T11:27:08.891478+00:00"
+        },
+        {
+            "id": "ca1685375522bf941cbb92115638b4e8df6ffcfdc6cdbf2612d66b08167d02f1",
+            "title": "42% of tested websites with 'reject all' cookies option still loaded tracking services anyway",
+            "description": "OpenDingo said that only 5,383 websites out of the 40,2156 it has tested confirmed and followed visitors' requests to not be tracked.",
+            "url": "https://www.tomshardware.com/tech-industry/cyber-security/42-percent-of-tested-websites-with-reject-all-cookies-option-still-loaded-tracking-services-anyway-97-percent-lack-strong-content-security-policy-and-47-9-percent-earn-poor-or-failing-marks",
+            "source": "Tom's Hardware",
+            "category": "hardware",
+            "tags": [
+                "cpu",
+                "gpu",
+                "hardware",
+                "pc"
+            ],
+            "published_at": "2026-12-20T11:00:00+00:00",
+            "collected_at": "2026-12-20T11:27:13.145347+00:00"
+        },
+        {
+            "id": "56265ab56bf4c5c0ffe99373665efa49910cae5be68e3052925af4618cbb36e4",
+            "title": "Poll: Which Mega Man 5 Box Art Is The Best?",
+            "description": "5 alive. Hello chums, and welcome back to another edition of Box Art Brawl ! Last week, we looked at the Wii title Red Steel 2 in a classic three-way brawl. It was a close one too: Europe just about managed to seize the win with its design, nabbing 49% of the vote. Japan came in second with 43%, and North America... well, folks didn't like that it was basically the European design zoomed in. It managed 8%. Read the full article on nintendolife.com",
+            "url": "https://www.nintendolife.com/features/poll-which-mega-man-5-box-art-is-the-best",
+            "source": "Nintendo Life",
+            "category": "gaming",
+            "tags": [
+                "gaming",
+                "nintendo"
+            ],
+            "published_at": "2026-12-20T10:00:00+00:00",
+            "collected_at": "2026-12-20T11:27:24.571288+00:00"
+        },
+        {
+            "id": "e0ff94536337fb411f28ee199caac264d53d1e4e2e9c374c8b84ef386b8fd5bc",
+            "title": "Show HN: A web browser for going down rabbit holes",
+            "description": "Comments",
+            "url": "https://news.ycombinator.com/item?id=50975131",
+            "source": "Hacker News",
+            "category": "web",
+            "tags": [
+                "open-source",
+                "programmation",
+                "startup"
+            ],
+            "published_at": "2026-12-20T09:50:06+00:00",
+            "collected_at": "2026-12-20T11:27:11.258672+00:00"
+        },
+        {
+            "id": "4ab85077e2c407fe99a2b64ff92a84bc7b0f1b5c0f229f65c86435ca0fcfa514",
+            "title": "Microsoft AI CEO Calls for Wealth Taxes to Fund UBI",
+            "description": "Microsoft AI CEO Mustafa Suleyman proposes taxing the rich to fund UBI amid AI job losses.",
+            "url": "https://news.bitcoin.com/finance/microsoft-ai-ceo-calls-for-wealth-taxes-to-fund-ai-ubi/",
+            "source": "Bitcoin.com News",
+            "category": "blockchain_web3",
+            "tags": [
+                "bitcoin",
+                "blockchain",
+                "crypto"
+            ],
+            "published_at": "2026-12-20T09:30:00+00:00",
+            "collected_at": "2026-12-20T11:27:26.239947+00:00"
+        },
+        {
+            "id": "9bfbf77a57df1739bc36e21f8221cd37422346e999fdd34db3a9e8fe095eb05d",
+            "title": "﻿Pokémon Champions﻿ Producer Outlines Plans For Future Game Updates",
+            "description": "Version 1.3.0 launched earlier this month. The free-to-play competitive battle game Pokémon Champions got a major update earlier this month. It bumped the title up to Version 1.3.0 and added more Pokémon & Mega Evolutions for Regulation Set M-D. The game's producer Masaaki Hoshino recently spoke to Japanese outlet 4Gamer about what to expect beyond this. Pokémon enthusiast, content creator and social media user ' Light_88 ' has now shared a summary of Hoshino's comments. Read the full article on nintendolife.com",
+            "url": "https://www.nintendolife.com/news/2026/12/pokemon-champions-producer-outlines-plans-for-future-game-updates",
+            "source": "Nintendo Life",
+            "category": "gaming",
+            "tags": [
+                "gaming",
+                "nintendo"
+            ],
+            "published_at": "2026-12-20T09:05:00+00:00",
+            "collected_at": "2026-12-20T11:27:24.571408+00:00"
+        },
+        {
+            "id": "0b38a26d7b37e14952d303adb5bc85cef5f47437645dee0e1f8439d8d86a8f70",
+            "title": "Pwning the Wii: Contentbomb",
+            "description": "Comments",
+            "url": "https://layle.me/posts/contentbomb/",
+            "source": "Lobsters",
+            "category": "developpement",
+            "tags": [
+                "developpement",
+                "open-source",
+                "programmation"
+            ],
+            "published_at": "2026-12-20T08:49:29+00:00",
+            "collected_at": "2026-12-20T11:27:11.326940+00:00"
+        },
+        {
+            "id": "ef22e1be9704a830c3585946c725ef162bf2573b26d327416a443b7437176159",
+            "title": "Gallery: Here's Another Look At The Duskbloods Limited Edition Switch 2",
+            "description": "Releasing next March. Last week, Nintendo and FromSoftware unveiled a \"limited edition\" Switch 2 console, which will release alongside The Duskbloods on 18th March 2027 . If you haven't already seen it, here's a closer look. It comes with the following items and is priced at $519.99 USD (or your regional equivalent), with pre-orders now live in select locations. N ote: a copy of the game is not included. Read the full article on nintendolife.com",
+            "url": "https://www.nintendolife.com/news/2026/12/gallery-heres-another-look-at-the-duskbloods-limited-edition-switch-2",
+            "source": "Nintendo Life",
+            "category": "gaming",
+            "tags": [
+                "gaming",
+                "nintendo"
+            ],
+            "published_at": "2026-12-20T08:00:00+00:00",
+            "collected_at": "2026-12-20T11:27:24.571495+00:00"
+        },
+        {
+            "id": "49611ffbc69116670410c0dbeab53d51150cffa34d4315438b0d16498aabd29d",
+            "title": "TypeScript's new Content Mapper API is a big deal",
+            "description": "Comments",
+            "url": "https://colinhacks.com/essays/typescript-content-mappers",
+            "source": "Hacker News",
+            "category": "web",
+            "tags": [
+                "open-source",
+                "programmation",
+                "startup",
+                "typescript"
+            ],
+            "published_at": "2026-12-20T07:48:49+00:00",
+            "collected_at": "2026-12-20T11:27:11.258628+00:00"
+        },
+        {
+            "id": "2c08e88af11bb40eac6259fc18f071c35a6b5f83167cae368613753fe1af42f0",
+            "title": "To Freeze or Not to Freeze? — Week in Review",
+            "description": "Bitcoin is trading just under $44,000, a little below last week’s $47,000, after dipping under $43,000 midweek. Stocks offered no relief. The S&P 500 is off to its worst December start since 2018, and the Nasdaq is barely positive on the year.",
+            "url": "https://news.bitcoin.com/opinion-and-analysis/to-freeze-or-not-to-freeze-week-in-review/",
+            "source": "Bitcoin.com News",
+            "category": "blockchain_web3",
+            "tags": [
+                "bitcoin",
+                "blockchain",
+                "crypto"
+            ],
+            "published_at": "2026-12-20T07:30:00+00:00",
+            "collected_at": "2026-12-20T11:27:26.240029+00:00"
+        },
+        {
+            "id": "02fe1eb0df8445b575527286e23adee35acefb470529c40496fb805b5f643320",
+            "title": "Avatar Legends: The Fighting Game Bolsters Roster With New DLC Fighter",
+            "description": "Tagah is free to download until 27th December. Following a performance update on the Switch 2 last month, Avatar Legends: The Fighting Game has now lifted the lid on Patch 5.0 . This will include the arrival of the character Tagah, who breaks free after 5,000 years. He will be \"free to download and keep\" between the 21st - 27th December 2026 , and comes with alternate colours and a new HUD. After this you'll have to purchase the character. Read the full article on nintendolife.com",
+            "url": "https://www.nintendolife.com/news/2026/12/avatar-legends-the-fighting-game-bolsters-roster-with-new-dlc-fighter",
+            "source": "Nintendo Life",
+            "category": "gaming",
+            "tags": [
+                "gaming",
+                "nintendo"
+            ],
+            "published_at": "2026-12-20T06:55:00+00:00",
+            "collected_at": "2026-12-20T11:27:24.571595+00:00"
+        },
+        {
+            "id": "e5e674560b0d5f63e339172ff1edb1f761bab2ae2ac742618c63150eb52ce554",
+            "title": "Ethereum’s Cryptography Warning, Bitcoin’s Upgrade Debate, and More – Weekly Recap",
+            "description": "Coinbase is giving Pokémon collectors a reason to come onchain in a week that shook the confidence of people already there.",
+            "url": "https://news.bitcoin.com/featured/ethereums-cryptography-warning-bitcoins-upgrade-debate-and-more-weekly-recap/",
+            "source": "Bitcoin.com News",
+            "category": "blockchain_web3",
+            "tags": [
+                "bitcoin",
+                "blockchain",
+                "crypto",
+                "ethereum"
+            ],
+            "published_at": "2026-12-20T06:30:00+00:00",
+            "collected_at": "2026-12-20T11:27:26.240090+00:00"
+        },
+        {
+            "id": "6428b282fc77fb841bf771825086f624772ea87a24260c07df27866c997e09e8",
+            "title": "Tomy Tutor Transfer: a bitbanged serial port in TMS9995 assembly",
+            "description": "Comments",
+            "url": "http://oldvcr.blogspot.com/2026/12/tomy-tutor-transfer-bitbanged-serial.html",
+            "source": "Lobsters",
+            "category": "developpement",
+            "tags": [
+                "developpement",
+                "open-source",
+                "programmation"
+            ],
+            "published_at": "2026-12-20T06:01:13+00:00",
+            "collected_at": "2026-12-20T11:27:11.327078+00:00"
+        },
+        {
+            "id": "d79eed8131275644e25d620b859c0ccb9fd21ca9b6a693420491f14ff677a01d",
+            "title": "Ruby 4.1 Is the Most Memory Efficient Version of Ruby",
+            "description": "Comments",
+            "url": "https://railsatscale.com/2026-12-19-ruby-4-1-is-the-most-memory-efficient-version-of-ruby/",
+            "source": "Lobsters",
+            "category": "developpement",
+            "tags": [
+                "developpement",
+                "open-source",
+                "programmation"
+            ],
+            "published_at": "2026-12-20T05:42:33+00:00",
+            "collected_at": "2026-12-20T11:27:11.327009+00:00"
+        },
+        {
+            "id": "a3c393c3200bca5ff421f8d709002443a7d79fec4d0d1cee7e68c78d65521516",
+            "title": "An Exchange Has Filed for Bankruptcy. How Do You Protect Your Claim?",
+            "description": "Law and Ledger is a news segment focusing on crypto legal news, brought to you by Kelman Law - A law firm focused on digital asset commerce.",
+            "url": "https://news.bitcoin.com/regulation-and-legal/an-exchange-has-filed-for-bankruptcy-how-do-you-protect-your-claim/",
+            "source": "Bitcoin.com News",
+            "category": "blockchain_web3",
+            "tags": [
+                "bitcoin",
+                "blockchain",
+                "crypto",
+                "git"
+            ],
+            "published_at": "2026-12-20T05:30:00+00:00",
+            "collected_at": "2026-12-20T11:27:26.240142+00:00"
+        },
+        {
+            "id": "cd342b3a62913d7cb9a6662c3a536b64053d1c79b8c2a3ba5e344de837c01480",
+            "title": "Dubai Licenses Bitget for Crypto Exchange and Retail Margin Trading",
+            "description": "Dubai has granted Bitget's local entity a crypto exchange license that covers margin trading for individual investors. Eligible UAE customers could trade on a dedicated platform and move funds in dirhams once Bitget receives operational approval. Key TakeawaysDubai's VARA license extends to retail, qualified, and institutional investors.Bitget aims to support up to 5x leverage on […]",
+            "url": "https://news.bitcoin.com/regulation-and-legal/dubai-licenses-bitget-for-crypto-exchange-and-retail-margin-trading/",
+            "source": "Bitcoin.com News",
+            "category": "blockchain_web3",
+            "tags": [
+                "bitcoin",
+                "blockchain",
+                "crypto"
+            ],
+            "published_at": "2026-12-20T04:30:00+00:00",
+            "collected_at": "2026-12-20T11:27:26.240233+00:00"
+        },
+        {
+            "id": "3e02436957c1752f7b0aa4114bce13a8b180324a999fedce4359ac337004938f",
+            "title": "Adobe Must Die",
+            "description": "Comments",
+            "url": "https://www.youtube.com/watch?v=5Xhs11FMI0w",
+            "source": "Lobsters",
+            "category": "developpement",
+            "tags": [
+                "developpement",
+                "open-source",
+                "programmation"
+            ],
+            "published_at": "2026-12-20T04:13:26+00:00",
+            "collected_at": "2026-12-20T11:27:11.326603+00:00"
+        },
+        {
+            "id": "11b9e5682384cefcffa97ffc2b50e28874d26a01da0832b127e2dd73c9db7b55",
+            "title": "AMD's Venice SoC: Navigating the Data Canals",
+            "description": "Comments",
+            "url": "https://chipsandcheese.com/p/amds-venice-soc-navigating-the-data",
+            "source": "Hacker News",
+            "category": "developpement",
+            "tags": [
+                "amd",
+                "open-source",
+                "programmation",
+                "startup"
+            ],
+            "published_at": "2026-12-20T03:36:13+00:00",
+            "collected_at": "2026-12-20T11:27:11.259037+00:00"
+        },
+        {
+            "id": "cc7cf0ca897f8cf67e04c907881e32412830ad9c253b5b9b4409b27031bf1565",
+            "title": "DOJ Targets $1M in Frozen Crypto After Man’s 401(k) Was Hit by Scam",
+            "description": "Federal prosecutors are asking a court to award the government more than $1 million in seized cryptocurrency after an Ohio man used retirement savings to fund trades on an allegedly fake platform. Investigators traced some of the seized funds to two victims. Key TakeawaysThe U.S. brought a civil case to take ownership of 1,055,198.34 USDC.A […]",
+            "url": "https://news.bitcoin.com/regulation-and-legal/doj-targets-1m-in-frozen-crypto-after-mans-401-k-was-hit-by-scam/",
+            "source": "Bitcoin.com News",
+            "category": "blockchain_web3",
+            "tags": [
+                "bitcoin",
+                "blockchain",
+                "crypto"
+            ],
+            "published_at": "2026-12-20T03:30:00+00:00",
+            "collected_at": "2026-12-20T11:27:26.240313+00:00"
+        },
         {
             "id": "196b9c894e2f9f66e09acf571282492d23b3531a826d0dfaabb7c7a5ed7726eb",
             "title": "jamovi: free, open-source, point-and-click statistics software built on R",
@@ -209,6 +720,36 @@
             ],
             "published_at": "2026-12-20T02:55:22+00:00",
             "collected_at": "2026-12-20T03:01:12.164194+00:00"
+        },
+        {
+            "id": "645af50809bccd5c030fb011e32fddfcccc2e0df0091badc040d3b935a19c2c5",
+            "title": "Cheapest/Fastest Uncensored DeepSeek v4.1 1214 Flash – 812 token/s",
+            "description": "Comments",
+            "url": "https://compute.cheap/models/deepseek-v4-1-flash",
+            "source": "Hacker News",
+            "category": "developpement",
+            "tags": [
+                "open-source",
+                "programmation",
+                "startup"
+            ],
+            "published_at": "2026-12-20T02:44:21+00:00",
+            "collected_at": "2026-12-20T11:27:11.258852+00:00"
+        },
+        {
+            "id": "0c866cbd2d1d9d5a8596a39d84ebdff35503e996ce27bc8bf13df382e989170a",
+            "title": "Show HN: ESP-DECT, a DECT base station on a $5 ESP32-S3, no DECT chip",
+            "description": "Comments",
+            "url": "https://github.com/gianklug/esp-dect",
+            "source": "Hacker News",
+            "category": "developpement",
+            "tags": [
+                "open-source",
+                "programmation",
+                "startup"
+            ],
+            "published_at": "2026-12-20T02:43:03+00:00",
+            "collected_at": "2026-12-20T11:27:11.259105+00:00"
         },
         {
             "id": "70756ae8d4c923994676bc4d6d4ec5fb28a87ba19b6964092db78bbdc3b227f3",
@@ -4106,6 +4647,21 @@
             "collected_at": "2026-12-19T03:22:01.770131+00:00"
         },
         {
+            "id": "2a36315b32352427aa02d56e047ced0ee8505d1b5f497a6419e8c27db56c66fb",
+            "title": "Replicas halved p99 for my vector search; shards didn't",
+            "description": "Comments",
+            "url": "https://philipychen.com/writing/replicate-vs-shard/",
+            "source": "Hacker News",
+            "category": "developpement",
+            "tags": [
+                "open-source",
+                "programmation",
+                "startup"
+            ],
+            "published_at": "2026-12-18T18:23:16+00:00",
+            "collected_at": "2026-12-20T11:27:11.259253+00:00"
+        },
+        {
             "id": "dac1308081e24a48a6c3f9294740d3152ae2b57a237e5bbad8611b9ac404f610",
             "title": "British tax agency was hacked and never told 8.5M people their data was stolen",
             "description": "Comments",
@@ -5804,6 +6360,21 @@
             ],
             "published_at": "2026-12-18T13:14:33+00:00",
             "collected_at": "2026-12-18T17:12:12.015468+00:00"
+        },
+        {
+            "id": "751ffd4355838b23552e6f0c20876580bc864bf4005fc83191bd7c3dad45a142",
+            "title": "Show HN: Supergif – Rethinking GIF compression 38 years later",
+            "description": "Comments",
+            "url": "https://github.com/jordanful/supergif",
+            "source": "Hacker News",
+            "category": "developpement",
+            "tags": [
+                "open-source",
+                "programmation",
+                "startup"
+            ],
+            "published_at": "2026-12-18T13:13:40+00:00",
+            "collected_at": "2026-12-20T11:27:11.258816+00:00"
         },
         {
             "id": "74b25d94af48d62505d7afaf603e2d070c088b37884626c5ede985707a266af1",
@@ -8316,6 +8887,21 @@
             "collected_at": "2026-12-18T03:27:11.563411+00:00"
         },
         {
+            "id": "f7835f65d95f51d2bb325f56c8d72d7153eb65b93865d01cbd174f4e742c2949",
+            "title": "We Still Need to Memorise",
+            "description": "Comments",
+            "url": "https://www.dcaulfield.com/memorisation-chatgpt",
+            "source": "Hacker News",
+            "category": "developpement",
+            "tags": [
+                "open-source",
+                "programmation",
+                "startup"
+            ],
+            "published_at": "2026-12-18T00:31:00+00:00",
+            "collected_at": "2026-12-20T11:27:11.258738+00:00"
+        },
+        {
             "id": "81bb7655a14ed2969ab522fcb502c92480cb27e729987809c9ef762edabbb6b8",
             "title": "Bing Wallpaper caught interfering with Chrome default search dialog",
             "description": "Microsoft appears to have issued a hasty server-side fix to situation that evokes past attempts to alter user preferences",
@@ -10225,6 +10811,21 @@
             "collected_at": "2026-12-17T21:40:20.258080+00:00"
         },
         {
+            "id": "15077c69a83d5e21661da6d9e28ff3ad625b9fca725510772d90e313e4e61630",
+            "title": "Show HN: Tiny Camera with Lidar and SLAM for drones and robots",
+            "description": "Comments",
+            "url": "https://mightycamera.com/pro",
+            "source": "Hacker News",
+            "category": "developpement",
+            "tags": [
+                "open-source",
+                "programmation",
+                "startup"
+            ],
+            "published_at": "2026-12-17T17:41:40+00:00",
+            "collected_at": "2026-12-20T11:27:11.259168+00:00"
+        },
+        {
             "id": "082d43d951e239aa46fea197902aeb4901d9c01222494ecce1646b4ca93b04ff",
             "title": "Oracle squashes critical database bug that's been lurking since 2002",
             "description": "Oracle24Shell allows code execution without credentials as NHS England warns exploitation is likely",
@@ -10694,6 +11295,21 @@
             ],
             "published_at": "2026-12-17T16:40:27+00:00",
             "collected_at": "2026-12-17T21:40:22.456955+00:00"
+        },
+        {
+            "id": "0877c3936c889a87b3069428653b9f7829b6420ce2d5321e19dc5ca2d2a989fa",
+            "title": "The Icing Problem",
+            "description": "Comments",
+            "url": "https://icinganalysis.github.io/the-icing-problem.html",
+            "source": "Hacker News",
+            "category": "developpement",
+            "tags": [
+                "open-source",
+                "programmation",
+                "startup"
+            ],
+            "published_at": "2026-12-17T16:40:17+00:00",
+            "collected_at": "2026-12-20T11:27:11.259571+00:00"
         },
         {
             "id": "53ccede5130ce8b5de8ec8dc980d3e1f3d2cc60567a7326a0acb48c8255d22ae",
@@ -11990,6 +12606,21 @@
             ],
             "published_at": "2026-12-17T12:57:41+00:00",
             "collected_at": "2026-12-17T21:40:17.708897+00:00"
+        },
+        {
+            "id": "943dc29cd5e25e3f45ed12efe3f5a765165c8e78361ab6277a6e5e9fe1ae87e5",
+            "title": "5k chariots: the largest chariot battle ever fought",
+            "description": "Comments",
+            "url": "https://en.wikipedia.org/wiki/Battle_of_Kadesh",
+            "source": "Hacker News",
+            "category": "developpement",
+            "tags": [
+                "open-source",
+                "programmation",
+                "startup"
+            ],
+            "published_at": "2026-12-17T12:43:59+00:00",
+            "collected_at": "2026-12-20T11:27:11.259311+00:00"
         },
         {
             "id": "08536da7b68767b10ebb97f1f975ba6f6d38b45170088699adeb661aa48affc3",
@@ -14160,6 +14791,21 @@
             ],
             "published_at": "2026-12-17T02:30:00+00:00",
             "collected_at": "2026-12-17T04:05:23.664302+00:00"
+        },
+        {
+            "id": "b066535fcf9f3683022609c3c01dbb2e42dccbbd530beb6d84554e9e98922481",
+            "title": "The reconstructed Simula 1986 standard is now available",
+            "description": "Comments",
+            "url": "https://news.ycombinator.com/item?id=50929628",
+            "source": "Hacker News",
+            "category": "developpement",
+            "tags": [
+                "open-source",
+                "programmation",
+                "startup"
+            ],
+            "published_at": "2026-12-17T02:15:52+00:00",
+            "collected_at": "2026-12-20T11:27:11.258708+00:00"
         },
         {
             "id": "e21dc30b8ca7b2000cbc2f9cf7113b313c5c65b73b2f5aa3881e64727d49d3b9",
@@ -18361,6 +19007,21 @@
             ],
             "published_at": "2026-12-16T12:45:00+00:00",
             "collected_at": "2026-12-16T16:32:32.620610+00:00"
+        },
+        {
+            "id": "d7e2833d3e38b776ee1ac08b1f08b1cb5b3ba4d3d5b963b0799697f0ec69f16e",
+            "title": "Evan Czaplicki: Dragging SQL into the '90s [video]",
+            "description": "Comments",
+            "url": "https://www.youtube.com/watch?v=O9XRIgwDbMw",
+            "source": "Hacker News",
+            "category": "developpement",
+            "tags": [
+                "open-source",
+                "programmation",
+                "startup"
+            ],
+            "published_at": "2026-12-16T12:40:13+00:00",
+            "collected_at": "2026-12-20T11:27:11.259281+00:00"
         },
         {
             "id": "d57631d79f2e79d874ad1613165f2378970821c9309b6bf14fae1535dcf4ddae",
