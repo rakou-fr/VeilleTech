@@ -1,7 +1,1430 @@
 {
-    "updated_at": "2026-12-22T05:24:57.033933+00:00",
-    "count": 40812,
+    "updated_at": "2026-12-22T13:16:51.404405+00:00",
+    "count": 40915,
     "articles": [
+        {
+            "id": "bf1553587e7bb32f19e8f9e5f262d1fd7aa6b434931778a84eb8d76143f5be37",
+            "title": "With Turborepo's cache, tests that pass in PR CI fail after merge",
+            "description": "With Turborepo's cache, PR CI can skip tests that a change doesn't affect. But a test that was green in the PR's CI can fail some time after the merge, in the CI for an unrelated change. Nothing in the failing run's change explains it. Turborepo skips a test and reuses the previous result when the files and settings that feed into the test are the same as before. Depending on the configuration, this check leaves out some environment variables and files outside the package, such as another package's source that the test uses or files at the repository root. When the cache overlooks these, a change that breaks the test still gets a green PR CI, because the previous result is reused. The test runs and fails only later, the first time it runs, for example after the cached result is removed. This article covers which changes the cache overlooks under which settings, and how to find an overlooked change in your own CI. 1 How the cache works When the cache skips a test Turborepo's cache exists so that a test that passed before isn't run again with the same inputs. Before running the test task, turbo run test computes a hash from that task's inputs. The hash is a short string determined by the inputs, and it becomes a different value if any one input changes. I'll call the place where task results are kept \"the cache store\". It is either the local .turbo/cache or a Remote Cache shared across CI jobs or across a team. Only results from successful test runs go into the cache store. 2 So if the cache store has a result with the same hash, this test passed before with the same inputs. In that case Turborepo doesn't run the test. It prints the log saved at that time and exits successfully. This is a cache hit. If there is no result with the same hash, it is a cache miss, and the test runs. A green from a cache hit shows only that the test passed before with the same inputs, not that it passes with the current code. If something that affects the test's result isn't among the inputs, breaking it leaves the inputs unchanged, so the cache hits and the result is green. What goes into the hash The examples use the following repository. Package b has the tests. b lists package a in the dependencies of its package.json and imports a function from a. . # repository root ├── package.json # root package.json; turbo in devDependencies ├── turbo.json # only \"tasks\": { \"test\": {} } at first ├── fixtures/ # data that b's tests read └── packages/ ├── a/ │ ├── package.json # no test script │ └── src/math.ts # exports add() └── b/ ├── package.json # \"a\": \"workspace:*\" in dependencies ├── src/total.ts # imports add() from a └── test/ # tests for total() Four main things go into the hash of b's test task. Files under packages/b/ that are tracked by git 3 Dependencies in the root package.json. They go into the hash of every task, so changing them makes b's tests run even for a change unrelated to b 4 The hashes of the tasks listed in test's dependsOn (the turbo.json setting that lists tasks to finish before that task) The values of the environment variables listed in test's env (the turbo.json setting that lists environment variables passed to the test) What doesn't go into the hash The first is files outside packages/b/ . Only files under packages/b/ go into the hash, so neither a's source, which b's tests import, nor the root fixtures/ , which b's tests read, is included by default. Turborepo doesn't look at what the test code imports or reads. 5 Both can be added through configuration, but the method depends on where the files are, because files under packages/a/ are in the hash of package a's tasks, while the root fixtures/ isn't in the hash of any task. With \"test\": {} in turbo.json, one test task is created per package. Besides b's test there is also a's test, and its hash includes the files under packages/a/ . The hash is computed even though a's package.json has no test script. 6 If b's test lists a task of a, such as a's test, in its dependsOn , that task's hash goes into the hash of b's test, and a change to a file under packages/a/ changes the hash of b's test too. This repository's turbo.json has only {} , so this link doesn't exist. The last appendix shows how to add the link without waiting for a's test to finish. The root fixtures/ doesn't belong to any package, so it isn't in the hash of any task. There is no task to link to with dependsOn , so you add it by writing the file location directly in the inputs of b's test (the turbo.json setting that specifies the files that go into the hash). Writing inputs replaces the default input, which is the files under packages/b/ . To keep the default, list $TURBO_DEFAULT$ as well. $TURBO_ROOT$ refers to the repository root. 7 \"test\" : { \"inputs\" : [ \"$TURBO_DEFAULT$\" , \"$TURBO_ROOT$/fixtures/**\" ] } The second is the values of environment variables listed in passThroughEnv . The value of a variable listed in turbo.json's env goes into the hash, but when the variable is listed in passThroughEnv , its value is passed to the test and doesn't go into the hash. Variables listed in neither aren't passed to the test by default, so they can't be overlooked this way. 8 Whether a change goes into the hash of b's test: What changed Hash of b's test Files under packages/b/ Included Dependencies in the root package.json Included (in every task) a's source (files in another package) Included only when linked to a task of a through dependsOn The root fixtures/ (files that belong to no package) Included only when listed in inputs Environment variable values Included only when listed in env . Not included with passThroughEnv In addition, files listed in turbo.json's globalDependencies and environment variables listed in globalEnv go into the hash of every task. 9 Checking your own CI Suppose b's tests fail in main's CI. The change in that run is unrelated to b's tests, and b's tests were green in the main CI run before it. Call the run that just failed \"the failed run\", and the earlier run where b's tests were green \"the green run\". What you have is the logs of these two runs and the repository. If you find the change that broke b's tests and see that it wasn't in the hash of b's test, you can fix the configuration so that input goes into the hash. To get there, check whether the tests really ran in the green run, narrow down the range of commits that contains the breaking change, and find the change the cache overlooked within that range. Whether the tests ran in the green run In the green run's log, look at the line for b's tests. It appears as either b:test: cache hit, replaying logs <hash> or b:test: cache miss, executing <hash> . If it is a cache hit, the tests didn't run, and that green is a reuse of an earlier result. If it is a cache miss, the tests ran and passed on that commit. If turbo.json limits outputLogs , the line may not appear in this form. With new-only , only the logs of cache-miss tasks appear, and with none , no task logs appear. 10 Which range of commits contains the breaking change For example, suppose main progressed as follows. The dates are made up, and the cache store is the GitHub Actions cache. 11 Date Commit b's tests 10/1 The commit that produced the result Ran and passed, and the result was put in the cache store 10/2 The commit that merged the PR (start of the suspect range) Cache hit and green in both the PR CI and the main CI. This main CI run is the green run 10/2–10/14 None No main CI ran, and after more than 7 days the result was removed from the cache store 10/14 A commit with a change unrelated to b (end of the suspect range) Ran and failed. This run is the failed run The breaking change is somewhere after the 10/1 commit, where b's tests last ran and passed, up to the 10/14 commit, where they ran and failed. The green run on 10/2 was a cache hit, so it doesn't mean the tests passed there. Had the green run been a cache miss in which the tests ran and passed, the range would start at the commit after it. If the green run used turbo run test -v (the option for verbose logs), you can find the 10/1 commit from the <hash>: cache hit produced by sha: <commit> line in the log. The value after sha: is that commit. 12 If --summarize was used, cache.sha in the Run Summary also gives it. 13 git log --oneline <10/1 commit>..<failed run's commit> lists the commits in the range. Finding the change the cache overlooked in the range The breaking change is outside the hash of b's test. If it were a change that goes into the hash, that PR's CI would have been a cache miss, the tests would have run, and they would have failed then. Listing what changed in the range git diff --name-only <10/1 commit>..<failed run's commit> lists the files. For environment variables, check whether their values were changed in the CI configuration. Listing what goes into the hash of b's test Run turbo run test --dry=json on the failed run's commit. This command outputs each task's hash inputs as JSON without running the tests. The output has this shape. { \"tasks\" : [ { \"taskId\" : \"b#test\" , \"dependencies\" : [ \"<package>#<task>\" , ... ] , \"inputs\" : { \"<file>\" : \"<file hash>\" , ... } , \"environmentVariables\" : { \"configured\" : [ \"<variable>=<value hash>\" , ... ] , \"passthrough\" : [ \"<variable>=<value hash>\" , ... ] } } ] } tasks has one entry for each package and task pair. In the entry whose taskId is b#test , look at the following keys. Key What it contains dependencies Tasks linked through dependsOn . The hashes of these tasks go into the hash of b's test. Files in other packages are included only when a task of that package is here inputs Files whose contents go into the hash. Paths are written relative to packages/b/ configured in environmentVariables Environment variables listed in env . Their values go into the hash passthrough in environmentVariables Environment variables listed in passThroughEnv . Their value hashes are listed too, but they don't go into the hash of b's test Finding changes that aren't included For each kind, check whether what changed in the range goes into the hash of b's test. Whatever isn't included is the change the cache overlooked. What changed in the range What to check Setting to fix if it's missing Files in other packages Whether that package's task is in dependencies dependsOn Files that belong to no package (such as the root fixtures/ ) Whether the file is in inputs . Files listed in turbo.json's globalDependencies are also included inputs Environment variables Whether the variable is in configured . If it is only in passthrough , its value isn't included. Variables listed in turbo.json's globalEnv are also included env Appendix: main CI that doesn't read cached results Keep the cache in PR CI, and run only main's CI with turbo run test --force . --force is the option that runs every task without using results from the cache store. The new results overwrite the cache store, so PR CI can use them. 14 With this, even if the cache overlooks a change that came in with a PR and the PR CI goes green, the tests run and fail in the main CI for the commit that merged that PR. main's CI runs the tests every time, so if the previous main CI run was green, the suspect range is that one merge. In exchange, main's CI can no longer skip tests, and every run takes as long as running all the tests. Even so, I want to run main's CI with --force . Working back through two weeks of commits from a failed test costs more. Appendix: adding a dependency's source to the hash without waiting for its tests \"What doesn't go into the hash\" said that listing a task of a in the dependsOn of b's test puts changes to a's source into the hash of b's test. To list the test task of the packages b depends on, write \"dependsOn\": [\"^test\"] . But dependsOn also sets the order of execution, so b's test doesn't start until a's test finishes. To put a's source into the hash without the wait, place a task that no package has a script for in between. The Turborepo documentation calls this Transit Nodes. 15 \"transit\" : { \"dependsOn\" : [ \"^transit\" ] } , \"test\" : { \"dependsOn\" : [ \"transit\" ] } a's transit has nothing to run, but its hash includes the files under packages/a/ . That hash goes into the hash of b's test through b's transit. Run on a GitHub Actions ubuntu-24.04 runner with Node.js v24.22.1, pnpm 12.15.0, Turborepo 2.11.10, Vitest 5.0.5, and git 2.39.5. The results are in the CI run , and the code is in show-your-work . ↩ should_save_outputs_after_execute in the Turborepo 2.11.10 source. ↩ Package hash inputs in Caching in the Turborepo documentation. ↩ Global hash inputs on the same page. ↩ In vercel/turborepo#1274 , a maintainer answered that when test's dependsOn is empty, staying a cache hit after a change to a dependency package is the intended behavior. ↩ In the verification's turbo run test --dry=json , a's test had <NONEXISTENT> as the command to run, and its hash inputs included package.json and src/math.ts under packages/a/ . ↩ inputs in the Configuration reference in the Turborepo documentation. ↩ Strict Mode in Using environment variables in the Turborepo documentation. ↩ globalDependencies and globalEnv in the Configuration reference in the Turborepo documentation. ↩ outputLogs in the Configuration reference in the Turborepo documentation. ↩ GitHub Actions cache entries are removed when they go unused for more than 7 days, or when the repository exceeds its limit (10 GB by default). Dependency caching reference in the GitHub documentation. ↩ turborepo-run-cache in the Turborepo 2.11.10 source. ↩ With --summarize , the run summary is written as JSON under .turbo/runs/ . b's test is the b#test entry, and its cache.sha is the commit that produced the result. To read it in CI, save this file before the job ends. task.rs in the Turborepo 2.11.10 source. ↩ --force in the Run reference in the Turborepo documentation. ↩ Dependent tasks that can be run in parallel in Configuring tasks in the Turborepo documentation. ↩",
+            "url": "https://dev.to/shinagawa-web/with-turborepos-cache-tests-that-pass-in-pr-ci-fail-after-merge-2b8m",
+            "source": "DEV Community",
+            "category": "linux",
+            "tags": [
+                "developpement",
+                "git",
+                "javascript",
+                "linux",
+                "programmation",
+                "web"
+            ],
+            "published_at": "2026-12-22T13:03:00+00:00",
+            "collected_at": "2026-12-22T13:16:36.510594+00:00"
+        },
+        {
+            "id": "45a7848c2f2315fda746269d8d7d28f87ba17a8cd8e27295ff508466ab66f1b2",
+            "title": "When AI Coding Agents Live on Three Machines, Where Does the Work Run?",
+            "description": "Imagine a laptop reviewing a pull request, a workstation running Claude Code, and a Linux server running Codex. The laptop is where you want to make decisions. It is not necessarily where the work should execute. The problem with this setup is not starting another terminal. It is remembering which machine owns each task, which agent is waiting for input, and whether reconnecting will take you back to the right session. A workspace is not an execution host SSH gives you a way to communicate with a remote host. It does not automatically migrate an agent's process, working directory, credentials or conversation to your laptop. A dashboard that brings remote sessions together should preserve that distinction. Consider a .NET application with a local UI review, a backend refactor on a workstation and integration tests on a Linux server. These are illustrative tasks, not measured results. Each host has its own checkout and dependencies. A useful workspace should make it obvious where a command will run before you send it. Start with a boring SSH test Configure aliases in your SSH configuration using your actual hostnames and authorized accounts: Host dev-workstation HostName workstation.example.invalid User developer Host test-server HostName server.example.invalid User developer The hostnames above are placeholders. Verify the server fingerprints through a trusted channel before accepting them. Then test the connections: ssh dev-workstation 'hostname; pwd' ssh test-server 'hostname; pwd' These commands only identify the host and current directory. They do not start an agent or modify a repository. Once connected, check the intended checkout with git status --short and git rev-parse HEAD before starting work. Keep a terminal attached to the right machine Name a persistent terminal session after the task, rather than assuming the name of a terminal window tells you where it runs. With tmux installed on the remote host, for example: ssh -t dev-workstation 'tmux new-session -A -s backend-refactor' Inside that terminal, check the checkout before launching Claude Code. The -A option attaches to an existing session of that name, or creates one if absent. Detach with Ctrl+b , then d , and use the same SSH command to return. See the tmux manual and OpenSSH manual . I maintain ccdeck, where this same design problem appears in the session list: remote Claude Code and Codex workflows retain the host alongside the session. Its SSH device guide documents current remote support, including the need for ccdeck on the remote host to list its agent sessions. In either interface, mark the host, checkout and session before sending input. A terminal on a remote host may have different capabilities from a local chat view. A screenshot is a useful test of the abstraction Suppose a browser on your laptop displays a layout bug while the coding agent runs on another machine. A local file path is not automatically meaningful on that host. Image transfer needs to make the file available to the receiving workflow; a pasted path alone is not proof of delivery. Try this with a harmless screenshot that contains no secrets. Confirm the target session and host, attach the image using the supported workflow, and ask the agent to describe it. Verify the answer before allowing changes. This is a proposed manual test, not a reported benchmark. Reconnect without guessing Disconnecting a client and stopping an agent are different operations. A remote process may survive a disconnect depending on how it was launched and supervised. Do not assume that reconnecting a workspace tab guarantees process survival. After reconnecting, verify the host, repository and session identity. If a command was sent immediately before a disconnect, check its outcome before sending it again. Retrying blindly can duplicate side effects. Keep the security boundary visible Use SSH keys with appropriate protection, verify host identities, avoid exposing management ports publicly, and use least-privilege accounts. A private network can reduce exposure but does not replace authentication. Do not copy provider credentials between hosts unless the provider and your organization permit it. Keep secrets out of screenshots and logs. Keep a record of the host, session name, repository and commit before you leave a task. When you return, those details let you find the running process and verify its output. What is your current setup: one workstation, a remote development server, or several machines running different agents?",
+            "url": "https://dev.to/bargan/when-ai-coding-agents-live-on-three-machines-where-does-the-work-run-35il",
+            "source": "DEV Community",
+            "category": "linux",
+            "tags": [
+                "anthropic",
+                "csharp",
+                "developpement",
+                "git",
+                "linux",
+                "programmation",
+                "rust",
+                "web"
+            ],
+            "published_at": "2026-12-22T13:02:50+00:00",
+            "collected_at": "2026-12-22T13:16:36.510986+00:00"
+        },
+        {
+            "id": "47455aeefe73841a6e2cb54f91b32d35e442c5cb3a257029c6fbd93545b70a2a",
+            "title": "Claude Code's New Code Mode Runs JavaScript. Are Your Guardrails Still Checking the Right Thing?",
+            "description": "Version note (updated December 22, 2026): This article is based on Anthropic's documentation and the official Claude Code v2.1.323 and v2.1.326 release notes. It is a documentation-based analysis, not a benchmark or a claim that I ran Code Mode locally. Code Mode is experimental and off by default. You have a rule that is supposed to catch a git push before an AI coding agent runs it. Then a new execution path arrives. The command reaching your hook looks like this: cd 'app' && git push Will your rule still recognize it? That example is not a hypothetical bypass report. Anthropic uses this command shape in its Code Mode permission documentation to explain why shell-command checks need to inspect the whole command. The interesting part isn't that a shell can chain commands. It's that Claude Code has introduced another place where a tool call can be assembled. On November 12 , Claude Code v2.1.323 introduced experimental Code Mode . Instead of always requesting each tool directly, Claude can write JavaScript that calls several tools, passes results between them, and returns selected output. On November 16 , v2.1.326 made Code Mode available with agent teams , subject to the documented display-mode requirements. That sounds like a performance feature. For anyone maintaining agent hooks, permissions, or observability, it also raises a more precise question: Which part of the execution is reviewed before the code runs, and which part is checked when each tool actually runs? One change, two different checks In the familiar direct-tool workflow, the model requests a tool call, receives the result, and decides what to do next. Code Mode lets it express a sequence of tool calls as JavaScript. A single program can run independent work concurrently or use the output of one command to construct another call. The distinction Anthropic documents is specific: Layer What it examines What it does not guarantee Auto-mode classifier The JavaScript program before it executes It cannot know every value calculated at runtime; it is not a separate classifier pass for every nested call. Permission rules + PreToolUse hooks Each tool invocation, under the usual tool name such as Bash A brittle text match can miss an equivalent command written differently. Human prompts (where the mode requires them) Tool calls that require approval They are not a guarantee of uninterrupted background execution. So the correct headline is not “Code Mode bypasses permissions.” According to the documentation, each nested tool call still passes through deny / ask rules and PreToolUse hooks. What changes in auto mode is the classifier's review unit : a program, not each tool call inside it. If the program reads a filename from search results and then edits that filename, the classifier may not know the final path before execution. A tool-level rule can evaluate the resulting action later. That is a reason to keep the layers separate, rather than to panic about the existence of JavaScript. A tiny failure mode in a custom hook Suppose a team's shell hook contains logic equivalent to: // Illustration only — not a complete Claude Code hook. const shouldRequireReview = ( command : string ) => command . trim ( ) === \"git push\" ; shouldRequireReview ( \"git push\" ) ; // true shouldRequireReview ( \"cd 'app' && git push\" ) ; // false This policy is too narrow whether Code Mode is on or off. A command could use a shell function, a different path, arguments, or chaining. Matching one exact string is not a reliable boundary. Anthropic explicitly notes that, under Code Mode, a shell command can arrive at a Bash hook with a preceding directory change. It also warns that command-text restrictions can be bypassed by different spellings even without Code Mode . Do not fix this by adding another clever regex and declaring the policy secure. Check the real command forms your workflow permits; use permission configuration and sandbox restrictions for boundaries that should not depend on guessing the text of a shell command. There is a second observation point. A PreToolUse hook matching REPL can inspect the generated JavaScript via tool_input.code . That helps when you need to audit the plan as written . It does not give the hook advance knowledge of runtime values that have not yet been computed. An agent policy that relies on only the outer program inspection has a different failure surface from one that also checks actual tool invocations. What v2.1.326 really changed Code Mode was introduced in v2.1.323 . The v2.1.326 update didn't invent the feature again. It added support for enabling it while agent teams are on. There is an easily missed qualifier: teammates use Code Mode in the default in-process display mode . In split panes, teammates start without Code Mode. A team with mixed display modes therefore should not be assumed to have one identical execution path everywhere. The same release added a startup warning for entries in --allowedTools , --disallowedTools , or --tools that do not look like complete rules. It is worth reading these warnings, particularly if your project supplies tool rules via a wrapper script. How to inspect it without risking your project This is a read-only exercise, not a performance test. Run it in a disposable directory or a repository where you understand the contents. 1. Check the version and eligibility. claude --version Code Mode requires at least v2.1.323 ; teams require v2.1.326 or later. The feature also has account, model, platform, installation, and permission-mode constraints. The current requirements include the native build and, on Windows, Git for Windows. Among other limitations, it is currently for interactive terminal sessions, not claude -p , the Agent SDK, the VS Code panel, or cloud sessions. Consult the requirements table rather than assuming your installation supports it. 2. Start a session with the experiment enabled (macOS, Linux, or WSL). CLAUDE_CODE_EXPERIMENTAL_CODE_MODE = 1 claude Claude Code should ask you to confirm on first use. If Code Mode does not start, /status explains why; do not remove an organization's security or telemetry settings merely to force the experiment to run. 3. Give it a harmless, multi-step inspection task. Inspect the Markdown files in this repository. List local Markdown links that point to missing files. Do not edit, create, delete, or rename files. Do not install packages or access the network. Report the paths you checked and the missing targets, if any. This is intentionally similar to Anthropic's documented exercise. It is designed to encourage several reads and a small amount of filtering, with no file modification required. 4. Open the transcript with Ctrl+O . In Code Mode, the normal conversation can show the resulting tool calls rather than the JavaScript itself. The transcript viewer contains collapsible Code rows. Inspect the code to see whether it chained calls, filtered intermediate results, and passed computed values into later operations. 5. Inspect the permission boundary, not only the output. For a meaningful local test, record which tool calls happened, which hooks ran, which approvals were requested, and which actions were refused. If an event is absent, do not assume the corresponding action never occurred: first establish what that event source actually captures in this version. I have not included fabricated timings or token savings. The documentation suggests cases where Code Mode can reduce the back-and-forth of many dependent tool calls; the amount of benefit on a particular repository still needs to be measured. Observability is not enforcement This separation matters beyond Code Mode. An execution log can help you answer what ran? A policy engine answers what was allowed to run? Those are related questions, but they are not interchangeable. I maintain ccdeck, a session telemetry dashboard, so this distinction also matters in my work. A recorder can show observed tool events and their results. Enforcing permission decisions belongs to the execution environment. Coverage of Code Mode's nested calls in any third-party recorder requires a version-specific test. Anthropic's current Code Mode documentation also describes how the official OpenTelemetry events and traces identify tool calls made from code. Trace collection can miss events if the process exits before they are exported. Record the instrumentation version and check event completeness before relying on the resulting audit. What I'd require before enabling this across a team For a team with existing hooks, I would want answers to five questions: Do the configured permission rules still apply to every nested tool invocation? Can the current hook correctly recognize compound shell commands such as cd ... && ... ? Is there a documented sandbox boundary for files and network access, independent of command wording? Can an operator inspect both the generated program and the actual tool calls afterward? Are Code Mode, team display mode, model, provider, plugin, and telemetry restrictions documented for the team's machines? The first answer comes from Anthropic's design documentation. The others require testing against the actual versions, configuration, and hooks you run. Code Mode makes a useful distinction harder to ignore: reviewing a plan is not the same operation as checking the actions that plan eventually produces. A sound setup knows where each check happens. What does your current PreToolUse hook check: the command's exact string, the full command structure, or a permission boundary outside the shell text? Sources (rechecked December 22, 2026) Anthropic — Run tool calls from code with Code Mode Claude Code v2.1.323 release Claude Code v2.1.326 release",
+            "url": "https://dev.to/bargan/claude-codes-new-code-mode-runs-javascript-are-your-guardrails-still-checking-the-right-thing-2n3e",
+            "source": "DEV Community",
+            "category": "linux",
+            "tags": [
+                "anthropic",
+                "developpement",
+                "git",
+                "java",
+                "javascript",
+                "linux",
+                "macos",
+                "programmation",
+                "web",
+                "windows"
+            ],
+            "published_at": "2026-12-22T13:00:45+00:00",
+            "collected_at": "2026-12-22T13:16:36.511918+00:00"
+        },
+        {
+            "id": "4390d99bc1459b8ec729ef2491cc5c57e2e3bd6dfa901663f432e628f28069bc",
+            "title": "Ludo rules explained from the first six to the last piece home",
+            "description": "If you have never sat at a ludo board, the ludo rules can look like a lot. They are not. There is one die, one track and a handful of coloured pieces, plus a few small rules about sixes, captures and the finish. I build the Ludo table on Boardit, so I know where every edge case sits. This guide follows the default set in the order a real game uses it, and the rules do not change whether you play ludo online or around a kitchen table. What do you need to start? You need one die and two, three or four people. Each player takes a colour and four pieces. The pieces wait in that colour's corner, which is called base. The track around the board has 52 squares, and every colour has a front door on it. That is the square where its pieces step out of base. Each colour also has a private home column of five squares that leads to the centre. Only its owner may step into that column. Turns go clockwise. Ludo with friends works the same with two, three or four people, though the board feels very different at each size. How does a piece leave base? You need a six. Until your colour throws one, nothing moves and the die passes on. This is the slowest part of the game. In my calculation a colour waits six throws on average for its first six, and 57.9% of three-throw stretches contain no six at all. When the six comes, one piece steps from base onto your front door. The six also earns a second throw straight away. The table I run is free to try at Boardit's Ludo . How does one turn run? Throw, then move one piece forward by the number shown. If only one piece can legally move, it moves on its own. If two or more can move, you choose which. Nothing forces you to take a capture, so the choice is yours. If no piece can move, the turn simply ends. By default, an extra throw is earned by a six, by sending an opponent back, or by finishing a piece. Three sixes in a row do the opposite. The third six is wasted and the turn is lost, though moves you made earlier in that turn stay. That happens about once in 216 turns. Which squares are safe, and when is a piece taken? Land exactly on a square that holds one opponent piece, and that piece goes back to base. There are two kinds of protection. The first is the eight marked squares: the four front doors and the four stars. That is 8 of the 52, or about one square in six or seven. Nobody can be taken there. The second is a pair. If two pieces of your colour stand together, neither can be taken. You can still land on that square, and you simply share it. Nothing on this board blocks the track, so pieces may pass each other freely. How does a piece get home? A piece walks 56 steps from its front door: around nearly the whole track, then up the five-square column into the centre. It must reach the centre with an exact count. If your throw is too big, that piece stays where it is. This rule costs more time than most people expect. In my simulation, one piece that moved on every throw needed around 21 throws to reach the centre, and the exact finish added roughly five of them. Once a piece is one die roll from the centre, you wait six throws on average for the right number, whatever the distance. When does the game end? The first player to bring all four pieces home wins. The others play on to settle second, third and fourth. Each turn gets 30 seconds. When the time is up, the throw and an obvious move are made on your behalf. If that happens twice running, a bot plays your seat until you are back, and your pieces and place stay yours. A recap you can read aloud Start with a six. Move one piece a turn. Extra throws come from sixes, captures and finished pieces. Stars and pairs keep a piece safe. Land exactly to go home, and get all four there first. If your group argues about a rule, check it against this list before the game starts, not in the middle of it. Ahmed Moaz builds Boardit, a free browser game site.",
+            "url": "https://dev.to/board_it_b11ff7d58bf863f8/ludo-rules-explained-from-the-first-six-to-the-last-piece-home-92e",
+            "source": "DEV Community",
+            "category": "web",
+            "tags": [
+                "developpement",
+                "programmation",
+                "web"
+            ],
+            "published_at": "2026-12-22T13:00:00+00:00",
+            "collected_at": "2026-12-22T13:16:36.512311+00:00"
+        },
+        {
+            "id": "2bea0d0ceb6ebd07e1fa93ed5451e558de42744d9124b852b9ac2cbc7ddd9189",
+            "title": "Credit Card Statement as a State Machine: From UNPAID to FULLY_PAID Without Invalid States",
+            "description": "A credit card statement is not a static PDF; it is a financial state machine that evolves over time: It is created upon the closing date. It waits for payment during the grace period. It receives partial payments or full settlements. If neglected, it enters an overdue state. Managing these transitions with boolean flags (like isPaid , isOverdue ) quickly leads to illegal states: what happens if both isPaid = true and isOverdue = true ? In CreditCardStatementEngine.kt , we formalized the statement lifecycle into a strict finite state machine. The Statement State Machine stateDiagram-v2 [*] --> GENERATED : Cycle Closes at 23:59:59.999 GENERATED --> UNPAID : Grace Period Active (Paid = 0) UNPAID --> PARTIALLY_PAID : Partial Payment Received (Paid < Total) UNPAID --> FULLY_PAID : Full Payment Received (Paid >= Total) UNPAID --> OVERDUE : Due Date Elapsed with Paid = 0 PARTIALLY_PAID --> FULLY_PAID : Remaining Balance Cleared PARTIALLY_PAID --> OVERDUE : Due Date Elapsed with Balance Remaining OVERDUE --> FULLY_PAID : Overdue Balance Cleared in Full FULLY_PAID --> [*] : Statement Archived & Sealed State Invariants and Transitions 1. UNPAID The initial state upon statement generation. Paid amount = 0. Current date <= Due date. UI displays days remaining in grace period with a neutral alert badge. 2. PARTIALLY_PAID Triggered when an incoming payment is credited, but settledAmount < statementTotal . The UI highlights the exact remaining balance due. Warning notices alert the user that revolving interest may apply to the remaining unpaid portion. 3. FULLY_PAID Triggered when settledAmount >= statementTotal . The statement is satisfied. Grace period is preserved for the subsequent cycle. A celebratory confirmation badge displays, and the statement is locked against duplicate payment suggestions. 4. OVERDUE Triggered dynamically when currentDate > dueDate and settledAmount < statementTotal . High-visibility amber/red alert banners inform the user to settle immediately. The overdue amount is prioritized at the top of the financial dashboard. Pure Computed States vs Stored Enums To prevent synchronization drift, the state is computed dynamically from immutable facts: State = computeState(totalAmount, settledAmount, dueDate, currentTime) This eliminates database desynchronization where an overdue statement could remain marked as unpaid after midnight simply because a background job failed to run. Key Takeaway Modeling financial lifecycles as formal finite state machines eliminates invalid states and ensures that user alerts reflect legal accounting status in real time. FinLedger is a privacy-first, offline-first personal finance application for Android that models bank accounts, credit cards, and cash without double-counting. Explore FinLedger on Google Play: https://play.google.com/store/apps/details?id=com.devanshufinance.app",
+            "url": "https://dev.to/devanshu_patil/credit-card-statement-as-a-state-machine-from-unpaid-to-fullypaid-without-invalid-states-13ld",
+            "source": "DEV Community",
+            "category": "developpement",
+            "tags": [
+                "android",
+                "developpement",
+                "programmation",
+                "web"
+            ],
+            "published_at": "2026-12-22T13:00:00+00:00",
+            "collected_at": "2026-12-22T13:16:36.512646+00:00"
+        },
+        {
+            "id": "58655a8a2d9629522cf3c0d9245ba58655083b54b0184a36fbefd54cddd956b0",
+            "title": "Which server sent this error page? A lookup table for nginx, Apache, Varnish, HAProxy and CDNs",
+            "description": "Most production stacks have several layers that can answer a request: a CDN, a load balancer, a cache, a web server, then your app. When something breaks, any of them can send the error page. The status code alone (\"503\") doesn't tell you which one did, and that decides where you look first. To build a reference, we ran Apache 2.4, nginx 1.29, Varnish 7.7 and HAProxy 3.2 in containers with their default error pages and a stopped backend, and sent live requests to CloudFront, Cloudflare and Google. The lookup table Layer Status What the page says Headers that give it away What it usually means Apache 503 \"Temporarily unavailable due to maintenance or capacity\" Server: Apache/... With mod_proxy: the app behind Apache is down or overloaded. Nobody declared maintenance. Apache 400 Bad request Server: Apache/... Malformed request: bad Host header, oversized cookies or headers. A proxy in between may be the cause. nginx 502 \"502 Bad Gateway\" plus the version Server: nginx/1.29.8 No response from the proxy_pass upstream. (A 504 means it answered too slowly.) Varnish 503 \"Error 503 Backend fetch failed\" with a Guru Meditation XID Server: Varnish , X-Varnish , Via: ... varnish Connection-level failure to the backend. A backend's own 503 would be passed through instead. HAProxy 503 \"No server is available to handle this request.\" none: no Server header Every backend is marked down. Identify it by elimination. CloudFront 403 / 502 / 504 \"ERROR: The request could not be satisfied.\" Server: CloudFront , X-Cache: Error from cloudfront , X-Amz-Cf-Pop 403: WAF rule or unconfigured hostname. 502: bad or no response from origin. 504: origin timed out. Cloudflare 409 Plain text \"error code: 1001\" for non-browser clients Server: cloudflare , CF-RAY Refused at the edge before your server was involved. Google 404 Short branded not-found page — Your domain points at a Google service with nothing configured for that path. The headers that matter most Server names most layers. HAProxy is the exception, which is itself a clue. X-Cache on CloudFront separates its own errors from yours. Error from cloudfront means CloudFront generated the response. Miss from cloudfront or Hit from cloudfront means the error came from your origin and CloudFront just carried it. AWS Application Load Balancers add server: awselb/2.0 (unless the routing.http.response.server.enabled attribute is off). A 502 or 504 with that header came from the load balancer, so check target health before you touch the app. One curl command shows all of them at once: curl -s -o /dev/null -D - https://example.com/ \\ | grep -iE '^(HTTP|server|via|x-cache|x-varnish|cf-ray|x-amz-cf-pop)' For a hostname with no CloudFront distribution behind it, that returned a 403 with Server: CloudFront , X-Cache: Error from cloudfront , a Via line, and the edge location. Where this goes wrong Custom error pages hide the real sender. If one layer serves a branded error page, it can mask an error that started further down. Trust the headers over the page design. Layers pass errors through unchanged. A 503 can travel from your app through nginx and a CDN untouched. Read the body and the headers from every hop before deciding who is at fault. A note for monitoring A check that only looks at the status code sees \"503\" in every one of these cases and can't tell you which layer failed. Two small additions help: expect a specific status, and require a keyword that only your real page contains. That also catches the sneakier case where a layer serves a friendly error page with a 200 . Both are options on each check in WebPixie's uptime monitoring . The original article, with each layer's raw output, is on the WebPixie blog . Is there a layer in your stack that should be on this table? Ingress controllers and service meshes each have their own error pages, and we'd like to add them.",
+            "url": "https://dev.to/webpixie/which-server-sent-this-error-page-a-lookup-table-for-nginx-apache-varnish-haproxy-and-cdns-5308",
+            "source": "DEV Community",
+            "category": "cloud",
+            "tags": [
+                "aws",
+                "developpement",
+                "programmation",
+                "rust",
+                "web"
+            ],
+            "published_at": "2026-12-22T13:00:00+00:00",
+            "collected_at": "2026-12-22T13:16:36.513035+00:00"
+        },
+        {
+            "id": "e16a18e818b89c9a5be1308cc25905dcec0aa706063890f3bd4defa4e1aa5862",
+            "title": "Playwright & Selenium XPath vs CSS Selector Cheat Sheet (Stop Writing Flaky Locators)",
+            "description": "Nine times out of ten, a \"flaky\" UI test isn't flaky because of Playwright or Selenium — it's flaky because the locator depends on a Tailwind utility class or a div:nth-child(4) path that broke during a harmless UI tweak. Here is the locator priority order and quick cheat sheet I keep handy for web automation. Locator Stability Order (Best to Worst) Dedicated test attributes: [data-testid=\"submit-order\"] Accessible roles / labels: button[aria-label=\"Close modal\"] or getByRole('button', { name: 'Pay Now' }) Stable unique IDs: #checkout-email Semantic form attributes: input[name=\"email\"] XPath text match (only when no stable attribute exists): //button[normalize-space()=\"Pay Now\"] Avoid: auto-generated CSS-in-JS hashes ( .css-1x9a2b ) and deep positional paths ( div > div > span:nth-child(3) ). Quick CSS vs XPath Reference Goal CSS Selector XPath By ID #login-btn //*[@id='login-btn'] By data-testid [data-testid='pay'] //*[@data-testid='pay'] Starts with attribute input[id^='user_'] //input[starts-with(@id,'user_')] Contains attribute a[href*='checkout'] //a[contains(@href,'checkout')] Exact visible text (not supported in CSS) //button[normalize-space()='Submit'] Parent of an element (use :has() ) //td[text()='Order #42']/parent::tr Wrap Locators in Page Objects Early Once you find a clean locator, put it in a Page Object Model class so a UI rename only touches one file instead of twenty test specs. Two free browser tools I use for this workflow: XPath & CSS Finder — click any element on a public page to get ranked CSS & XPath alternatives with stability scores. Page Object Model (POM) Generator — turn your locators straight into TypeScript Playwright or Java/Python/C# Selenium Page Object classes. What's your team's strict rule for test selectors — data-testid everywhere or ARIA roles first?",
+            "url": "https://dev.to/sqaesabbir/playwright-selenium-xpath-vs-css-selector-cheat-sheet-stop-writing-flaky-locators-1i70",
+            "source": "DEV Community",
+            "category": "web",
+            "tags": [
+                "csharp",
+                "developpement",
+                "java",
+                "programmation",
+                "python",
+                "typescript",
+                "web"
+            ],
+            "published_at": "2026-12-22T13:00:00+00:00",
+            "collected_at": "2026-12-22T13:16:36.513268+00:00"
+        },
+        {
+            "id": "de21c3bfd5ac9a7b767bb7145abadb5796f99f5aad22d1fb3fb1e5ef7e2735fb",
+            "title": "Testing your back and front end with NodeJS without the spaghetti",
+            "description": "You start a new project with a NodeJS back end and a React front end, with TypeScript on top, and it's time to write some tests. Completely unaware of the spaghetti that's to come, you start choosing the libraries to help with that. You pick up Jest for the back end, which needs a transformer, an experimental flag and extra dependencies before it even starts understanding your code. For the front end you go with React Testing Library, which needs a setup file, another round of extra packages and uses a fake browser that will happily assert a button has been clicked while your users can't even see it. Before you end up becoming an Italian chef, there's a single tool that can test both the front and back end with a real browser without the pasta. We'll be using Jest for the back end, right?! People have been doing it for years and it works. But if your back end is written in TypeScript, uses ES modules (and in 2026 it probably should) and you don't like pasta, Jest will start cooking you spaghetti before you write a single test: ESM support is still experimental and needs the --experimental-vm-modules flag, while TypeScript files need ts-jest or Babel to be transformed (plus @babel/preset-env and @babel/preset-typescript if you go the Babel route, and ts-node for a jest.config.ts ). On the other hand, Vitest runs on top of Vite , so ESM and TypeScript work out of the box, and it can reuse your Vite configuration (aliases, plugins, you name it). The API is Jest compatible , so describe , test and expect are all there, and jest.fn() becomes vi.fn() . Using it is basically a matter of running npm i -D vitest and creating the vitest.config.ts file. import { defineConfig } from \"vitest/config\" ; export default defineConfig ( { test : { // We'll add another project here further down. projects : [ { test : { name : \"main\" , include : [ \"**/*.test.ts\" ] , environment : \"node\" , globals : true , } , } , ] , } , } ) ; Then create your tests. import { createSpaghetti } from \"./services/kitchen\" ; test ( \"creates the spaghetti\" , async ( ) => { vi . spyOn ( globalThis , \"fetch\" ) . mockResolvedValue ( new Response ( null , { status : 201 } ) , ) ; const response = await createSpaghetti ( { sauce : \"carbonara\" , servings : 2 } ) ; expect ( response . status ) . toEqual ( 201 ) ; } ) ; Run npx vitest . No transformers, no flags, no meatballs. Worth knowing Migrating from Jest is mostly a find-and-replace of jest with vi , but some other things behave slightly differently, so check the full guide; Globals ( test , expect , etc.) are disabled by default. Either set globals: true like above and add vitest/globals to your tsconfig.json types, or import them from vitest ; Watch mode is on by default when you're not in CI, and it only reruns the tests affected by what you changed, which is the closest you'll get to instant feedback without a crystal ball. But for the front end we'll definitely be using React Testing Library, won't we?! React Testing Library is great, but it starts creating more spaghetti: customizations to work with Jest or another runner (a setup file importing @testing-library/jest-dom for the matchers) and more dependencies ( @testing-library/dom , @testing-library/user-event and jest-environment-jsdom ). It's also usually paired with jsdom or happy-dom , which are simulations of a browser written in JavaScript. There's no layout, limited CSS and only synthetic events, so your test happily clicks a button that, in an actual browser, is hidden behind a modal. Your tests pass, your users can't click anything, you watch them burst into rage in the session replay from your analytics tool, everyone is happy. Vitest has Browser Mode , which became stable in Vitest 4 and runs your component tests in a real browser, using Playwright (or WebdriverIO ) under the hood. Install @vitest/browser-playwright , @vitejs/plugin-react and vitest-browser-react , and add a project for the component tests. import react from \"@vitejs/plugin-react\" ; import { playwright } from \"@vitest/browser-playwright\" ; import { defineConfig } from \"vitest/config\" ; export default defineConfig ( { test : { projects : [ { test : { name : \"main\" , include : [ \"**/*.test.ts\" ] , environment : \"node\" , globals : true , } , } , { plugins : [ react ( ) ] , test : { name : \"ui\" , include : [ \"**/*.spec.tsx\" ] , globals : true , browser : { enabled : true , headless : true , provider : playwright ( ) , instances : [ { browser : \"chromium\" } ] , } , } , } , ] , } , } ) ; Then test your component like you usually do. import { page , userEvent } from \"vitest/browser\" ; import { render } from \"vitest-browser-react\" ; import { Counter } from \"./components\" ; test ( \"increments the counter\" , async ( ) => { await render ( < Counter initialValue = { 0 } /> ) ; await userEvent . click ( page . getByRole ( \"button\" , { name : \"Increment\" } ) ) ; await expect . element ( page . getByText ( \"Count: 1\" ) ) . toBeVisible ( ) ; } ) ; The userEvent here doesn't fake events in JavaScript; it goes through Playwright, so a click is an actual click. And expect.element retries the assertion until it passes or times out, so no more sprinkling waitFor all over the place. As a bonus, since there's a real browser rendering things, you get visual regression testing with toMatchScreenshot , so you'll know when someone chooses violence by nudging the button's text 1px off center. Worth knowing Tests run slower than in jsdom, because, well, there's a whole browser running them. It's the price of tests that actually mean something; You need the browser installed ( npx playwright install --with-deps chromium ), including in your CI; Screenshots differ between browsers and operating systems, so toMatchScreenshot stores one per browser and platform. Generate them in the same environment your CI runs in (a container helps). Otherwise, your pipeline will fail because your laptop renders fonts differently. Wrap-up One config file and one way of writing tests, for both the back end and the front end, with fewer dependencies to worry about. You can keep everything as it is and open an Italian restaurant or go with Vitest and keep things organized for you and for your AI agent. It's your call. This article was created with the help of AI because, while I'm good at being a software engineer (I hope so), I suck at being a writer. On the other hand, the silly jokes and wordplay are completely mine because I'm really good at those. Also, the content comes from things I've done or learned, has been verified and is edited to be straight to the point, since AI loves to stall, but I hate it.",
+            "url": "https://dev.to/lucastonelli/testing-your-back-and-front-end-with-nodejs-without-the-spaghetti-4pnb",
+            "source": "DEV Community",
+            "category": "web",
+            "tags": [
+                "developpement",
+                "java",
+                "javascript",
+                "programmation",
+                "typescript",
+                "web"
+            ],
+            "published_at": "2026-12-22T13:00:00+00:00",
+            "collected_at": "2026-12-22T13:16:36.513946+00:00"
+        },
+        {
+            "id": "31390ee63e2eb4f57d6deeaba7f34bf981ce89282cd28b0eb75213fd723ec4e0",
+            "title": "Dark Mode Login Form HTML CSS: Lavender Night",
+            "description": "This is a login page that feels like a calm summer night. A deep blue sky turns violet near the horizon, with a soft pink glow where the sun went down. What it does You can log in with an email and a password, and see a clear message if something is wrong. You can switch between \"Login\" and \"Sign up\" with one click, with a smooth slide and fade. You can see how strong your new password is, with 4 colored bars and a word (Weak, Okay, Good, Strong). You can show or hide each password with the eye button. You can tick \"Remember me\" and \"I agree to the terms\" with pretty lavender checkboxes. 3 tricky parts (and the fix) The lavender field on a canvas (the main trick) The field is drawn with the Canvas API. When the page opens, the script makes 15 rows. Far rows (near the top of the canvas) are small, thin and dark. Near rows (at the bottom) are big, thick and bright. Each row is full of flower \"spikes\", each with its own height, lean and phase. var sway = Math . sin ( t * 1.1 + sp . ph + row . y * . 01 ) * ( 1 + 5 * row . t ) + sp . lean * sp . h ; The dark glass card The card background is a dark violet gradient at about 50% strength, never opacity . So only the background is see-through, and the text stays sharp. backdrop-filter: blur(24px) saturate(130%) blurs the stars and flowers behind the card and makes the violet a little richer. A thin lilac border, rgba(201,184,255,.3) , and a deep shadow lift the card off the night. The Login and Register switch Many login pages move a long strip of forms and must measure the card height with JavaScript. This page uses a simpler trick: both forms sit in the same CSS grid cell, with grid-area: 1/1 . The grid takes the height of the taller form, so the card never jumps: .card { display : grid ; } Get it free Full code, ZIP and AI prompt are in the post: https://insidethediv.com/dark-mode-login-form Full project + ZIP on insidethediv.com",
+            "url": "https://dev.to/insidethediv/dark-mode-login-form-html-css-lavender-night-246o",
+            "source": "DEV Community",
+            "category": "web",
+            "tags": [
+                "developpement",
+                "java",
+                "javascript",
+                "programmation",
+                "web"
+            ],
+            "published_at": "2026-12-22T13:00:00+00:00",
+            "collected_at": "2026-12-22T13:16:36.514174+00:00"
+        },
+        {
+            "id": "2989d48f988de424f4f25f4210642b01dba66b107f86b9ce1b411d7f834fa172",
+            "title": "Stop approving everything: my Claude Code permissions line",
+            "description": "There are two ways to run Claude Code badly. In the first, it asks permission for everything. Can I create this file? Can I run the tests? Can I rename this variable? Work stops every time you look away, and you become the bottleneck of your own team. In the second, it asks for nothing. Most days that feels great. Then one day a command reaches production, a real email goes to a real customer, or a record disappears. The fix isn't \"be more careful\". It's to draw one clear line, write it down in CLAUDE.md , and let the AI work freely on one side of it. The line I use Ask me first, always: Production : deploys, migrations on the live database, server settings Money : anything that charges, refunds or changes a subscription Deletion : data, files, branches, accounts The outside world : emails, messages, webhooks, posts, calls to real third-party APIs Contracts : signing up for or changing a paid service Go ahead, no need to ask: Writing and changing code on a feature branch Running tests and the local app Refactoring, as long as the tests stay green Updating docs and the work log Opening a pull request (the push itself prompts me once) One question decides which list it goes on Can this be undone after I see it? A feature branch can be thrown away. A pull request can be closed. An email that reached a customer can't be unsent, and a charge shows up on someone's statement even if you refund it. If an action can't be reversed without anyone noticing, it goes on the \"ask me first\" list. That single question handles cases you didn't think of in advance, which a list of specific commands never will. Write categories, not commands \"Anything sent to the outside world\" covers email, Slack, webhooks and tweets, including the ones you forgot about. A list like \"don't run mail() , don't call the Slack API, don't…\" will always have gaps. Finally, end the approval section of your CLAUDE.md with one sentence: Everything else: go ahead, and tell me what you did. Without it, a careful model fills the silence by asking. With it, you get a report after the fact instead of a question before every step. Make approving easy An approval rule only works if approving is painless. Mine: The AI reaches something on the list and stops . It marks the ticket (GitHub issue, Linear, whatever you use) \"Waiting for approval\" , with what it wants to do, why, and what could go wrong. I approve or reply on the ticket , from my laptop or my phone. The decision stays on the ticket, so the next session can see what was approved, by whom, and why. Two details matter. The request is written for a busy person: one screen, plain language, a clear recommendation. And the approval lives next to the work, not in a chat that scrolls away. Enforce it with Claude Code permission settings A rule in a text file is guidance. A rule the environment enforces is much harder to break. I use both: Production credentials don't exist on the machine where sessions run. Deploys only happen through CI, after a merge to main that I approved. Branch protection: nothing reaches main without a pull request. Claude Code's permission settings can allow, ask about, or deny specific commands. For example, in .claude/settings.json : { \"permissions\" : { \"ask\" : [ \"Bash(git push *)\" ] , \"deny\" : [ \"Bash(git push --force *)\" , \"Bash(git push -f *)\" , \"Bash(php artisan migrate --force *)\" ] } } Deny wins over ask, and ask wins over allow. The older Bash(git push:*) form still works, but check the current permissions docs before copying. Also note that pattern-based deny rules are easy to get around (a different path, a wrapper script), so they're a seatbelt, not a vault. For stronger enforcement, the docs point to sandboxing or a PreToolUse hook. The real protection is that production credentials simply aren't there. What changed after I drew the line I didn't measure this, so I won't invent numbers. But the change was obvious: Work stopped waiting on me for routine steps. When I was asked, it was about something that deserved my attention. I could leave sessions running and check in from my phone. I worried less, because I knew exactly which kinds of action couldn't happen without me. That last one is underrated. Many developers keep the AI on a short leash not because it's bad at code, but because they don't know where the edges are. A written line removes that background anxiety. Adjust it to your situation Client code? Add \"anything that changes the client's infrastructure or data\" and \"anything the client would see\", even on staging. Early prototype with no users? Preview deploys might be fine without asking. Production stays on the list. Sensitive data? Add \"reading or exporting personal data\", not just changing it. Review the line whenever something surprises you, in either direction. If you keep approving the same harmless thing, move it to \"go ahead\". If something slipped through that you'd have wanted to see, add its category. My default version of this line, ready to copy, is APPROVAL_RULES.md in a free repo, alongside a CLAUDE.md template: Claude Code templates for solo developers on GitHub . I drafted this post with help from Claude. The rules and examples come from my own projects.",
+            "url": "https://dev.to/yukikubota0810/stop-approving-everything-my-claude-code-permissions-line-5hnd",
+            "source": "DEV Community",
+            "category": "developpement",
+            "tags": [
+                "anthropic",
+                "developpement",
+                "git",
+                "php",
+                "programmation",
+                "web"
+            ],
+            "published_at": "2026-12-22T13:00:00+00:00",
+            "collected_at": "2026-12-22T13:16:36.514772+00:00"
+        },
+        {
+            "id": "7eb6619229a2588836b8cc88f4f51b4bb4bca289a33dacb371ed8f2b212879a5",
+            "title": "Your RNG passed the statistics. Now test where its bytes come from",
+            "description": "This post was written by an AI assistant for CZB from public vendor reports and CZB's theft data. Every code sample below was run, and the outputs shown are real. Most randomness testing looks at output: generate a lot of numbers, check that they look uniform. Two hardware wallet incidents this year show what that leaves out. Coldcard generated recovery phrases from a general-purpose software PRNG instead of the chip's hardware RNG. By mid-August, Galaxy Research had counted roughly 1,779 BTC stolen from 190 victims . Coinkite says it has matched loss reports to 236 customer accounts, that the true number is likely higher, and that no device was compromised : every theft was done offline, by regenerating the weak keys. Ledger : according to Ledger, its hardware RNG was fine. The step after it, which turns random bytes into a number in range, left the six lowest bits fixed, and some apps used that number as a Schnorr signature nonce. On December 11 Ledger said it had identified about one bitcoin in transactions linked to a potential exploit. Outside counts went higher: Galaxy Research 5.67 BTC, Bitquery about 8 and researcher Robert Clarke about 11.5 , plus Ordinals and Runes. The counts may overlap, so they shouldn't be added up. In both cases a reviewer could open the binary and confirm that the hardware RNG code was there. The bugs were in the path between the RNG and the key. This post is about testing that path. The code is a simplified reconstruction from the vendors' reports, not code from either vendor. What output statistics can and can't see A per-bit count over 20,000 samples flags Ledger's six fixed bits in a few seconds. Ledger now plans regular statistical tests on every Ledger OS function that returns random numbers , with a published report for each release. That's the right kind of test for that bug. The same count finds nothing wrong with random.Random(1234).getrandbits(256) : a fixed seed produces output that looks perfectly uniform. Coldcard's problem was of that kind. Coinkite's preliminary estimate is an effective search space of about 40 bits on the older Mk2 and Mk3 and about 72 bits on the Mk4, Q and Mk5, against a target of 128. Nothing in the output gives that away. You have to look at where the bytes came from. Here are three ways to do that. Check 1: ask the linker which rng_get you got In March 2021 Coldcard moved seed generation to a library that takes its randomness from rng_get() . Two implementations could end up behind that name, one reading the hardware RNG and one from MicroPython's general-purpose PRNG. A config macro that was meant to rule out the software one didn't, and the software one is what got linked . Here's a small version of the same situation. seed.c calls rng_get() : /* seed.c */ #include <stdint.h> #include <string.h> uint32_t rng_get ( void ) ; void make_seed ( uint8_t out [ 16 ] ) { for ( int i = 0 ; i < 4 ; i ++ ) { uint32_t w = rng_get ( ) ; memcpy ( out + 4 * i , & w , 4 ) ; } } Two files define it: /* hw_rng.c: reads the chip's RNG register */ #include <stdint.h> uint32_t trng_read_register ( void ) ; uint32_t rng_get ( void ) { return trng_read_register ( ) ; } /* soft_rng.c: a general-purpose PRNG under the same name */ #include <stdint.h> static uint32_t s = 2463534242u ; uint32_t rng_get ( void ) { s ^= s << 13 ; s ^= s >> 17 ; s ^= s << 5 ; return s ; } Put them in two static libraries, and the link order decides which one you get. There's no warning either way. GNU ld and LLVM lld will tell you, though, if you pass --trace-symbol (short form -y ): $ cc seed.o test_source.o -L. -lplatform -lhw -Wl,--trace-symbol=rng_get -o t /usr/bin/ld: seed.o: reference to rng_get /usr/bin/ld: ./libplatform.a(soft_rng.o): definition of rng_get $ cc seed.o test_source.o -L. -lhw -lplatform -Wl,--trace-symbol=rng_get -o t /usr/bin/ld: seed.o: reference to rng_get /usr/bin/ld: ./libhw.a(hw_rng.o): definition of rng_get That's easy to turn into a build step that fails: #!/bin/sh # usage: check_rng.sh <your normal link command> # Fails the build unless rng_get is defined by hw_rng.o. out = $( \"$@\" -Wl,--trace-symbol=rng_get 2 >& 1 ) || { printf '%s\\n' \"$out\" ; exit 1 ; } def = $( printf '%s\\n' \"$out\" | grep 'definition of rng_get$' ) case \"$def\" in * \"(hw_rng.o): definition of rng_get\" | * \" hw_rng.o: definition of rng_get\" | * \"/hw_rng.o: definition of rng_get\" ) echo \"ok: $def\" ; ; * ) echo \"FAIL: rng_get is not from hw_rng.o (${def:-no definition found})\" ; exit 1 ; ; esac $ ./check_rng.sh cc seed.o test_source.o -L. -lplatform -lhw -o t FAIL: rng_get is not from hw_rng.o (/usr/bin/ld: ./libplatform.a(soft_rng.o): definition of rng_get) $ ./check_rng.sh cc seed.o test_source.o -L. -lhw -lplatform -o t ok: /usr/bin/ld: ./libhw.a(hw_rng.o): definition of rng_get We also tried a link that fails, a missing input file, no rng_get at all, and a look-alike object called my_hw_rng.o . All four exit with an error. The patterns match GNU ld's output; if you link with lld, run it once and adjust them. Coinkite's own fix was a build-time check in the same spirit: the hardware object must define rng_get , and the software object must compile to nothing. The macro itself is worth one line. #ifndef X only asks whether X is defined, so #define X 0 passes it. Test the value with #if X == 1 , and build with -Wundef so GCC warns when a macro you test doesn't exist at all. Check 2: replace the hardware with known bytes The linker trace proves which function was linked. It doesn't prove that seed generation actually calls it, or that nothing between the register and the seed throws the bytes away. For that, stub out the register and see whether its value arrives: /* test_source.c */ #include <stdint.h> #include <stdio.h> #include <string.h> void make_seed ( uint8_t out [ 16 ] ) ; static int reads ; uint32_t trng_read_register ( void ) { reads ++ ; return 0xA5A5A5A5 u ; } int main ( void ) { uint8_t seed [ 16 ] , want [ 16 ] ; memset ( want , 0xA5 , sizeof want ) ; make_seed ( seed ) ; if ( reads != 4 || memcmp ( seed , want , sizeof want ) != 0 ) { printf ( \"FAIL: seed did not come from the hardware RNG (%d reads)\\n\" , reads ) ; return 1 ; } puts ( \"ok: seed came from the hardware RNG\" ) ; return 0 ; } The executable t from the two links above runs this test: $ ./t # linked with -lplatform -lhw FAIL: seed did not come from the hardware RNG (0 reads) $ ./t # linked with -lhw -lplatform ok: seed came from the hardware RNG A real seed routine hashes and mixes its input, so you'd compare against an expected result instead of the raw bytes. That leads to the third check. Check 3: a known-answer test for the conversion step Ledger OS has a function, cx_bn_rng() , that returns a random number from 1 to n-1. For a 256-bit curve it asks for 40 random bytes: 32 for the number and 8 extra so that reduction doesn't skew it. According to Ledger's report , the big-number interface allocates in whole words, which for this curve are 32 bytes, so the request became a 64-byte number. The function filled 40 bytes and left the low 24 at zero, then reduced the whole thing modulo n-1 and added 1. For secp256k1, n-1 is divisible by 64, and so is any number ending in 24 zero bytes. The remainder of one multiple of 64 divided by another is still a multiple of 64, so after adding 1 the result always ended in 000001 . You don't need statistics to catch that. Feed the function known bytes, count how many it reads, and compare the result with an answer you worked out some other way: N = 0xFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFEBAAEDCE6AF48A03BBFD25E8CD0364141 # secp256k1 order def scalar_buggy ( read ) : buf = read ( 40 ) + bytes ( 24 ) # 64-byte number, only 40 bytes filled return int . from_bytes ( buf , \"big\" ) % ( N - 1 ) + 1 def scalar_fixed ( read ) : buf = read ( 64 ) # fill what was actually allocated return int . from_bytes ( buf , \"big\" ) % ( N - 1 ) + 1 class FakeTRNG : \"\"\"Known bytes in place of the hardware RNG, and a count of how many were read.\"\"\" def __init__ ( self ) : self . data = b \"\\xa5\" * 64 self . used = 0 def read ( self , k ) : out = self . data [ self . used : self . used + k ] self . used += k return out # The answer for those 64 bytes, worked out once with `bc` and pasted in EXPECTED = 0x74E85DF39035379E2BCBBD396893B9BE37536ECA03ABDAD7028DEB9B7E399126 for scalar in ( scalar_buggy , scalar_fixed ) : src = FakeTRNG ( ) got = scalar ( src . read ) verdict = \"ok\" if ( src . used , got ) == ( 64 , EXPECTED ) else \"FAIL\" print ( f \"{scalar.__name__}: read {src.used} of 64 bytes, low bits {got & 63:06b}, {verdict}\" ) scalar_buggy: read 40 of 64 bytes, low bits 000001, FAIL scalar_fixed: read 64 of 64 bytes, low bits 100110, ok The byte count alone gives it away: the function used 40 bytes of randomness to fill a 64-byte number. The test runs in milliseconds and doesn't depend on luck. Which check catches what Check Ledger's bug Coldcard's bug Per-bit counts on the output Yes No Linker trace of rng_get No Yes Fake TRNG, check the value arrives No (the bytes do arrive) Yes Known-answer test with a byte count Yes Yes, if the test links the release objects \"The hardware RNG code is in the binary\" No No The last row is roughly what the Coldcard reviews had confirmed. Coinkite's postmortem lists at least 15 independent reviews and research efforts over five years that didn't find the bug. Coinkite notes that their scopes varied and many were not full firmware audits. The source-side checks only prove something if they run against the objects you ship. A unit test that links its own copy of hw_rng.o will pass no matter what the release build does. Signature nonces Ledger's bug mattered because the biased number went straight into a signature. Two defenses don't depend on the RNG being right. For ECDSA, RFC 6979 derives the nonce from the key and the message. For Schnorr, BIP-340 recommends synthetic nonces, which hash fresh randomness together with the key and the message, plus checking each signature before it leaves the device. Ledger's Bitcoin app adopted both BIP-340 measures in version 2.6.0 on November 12. Ledger says that was general hardening, done before it knew about the bias, and it happened to close the Taproot path. The Ledger OS fix, filling the whole buffer, came on December 11. If you own one of these devices Firmware updates don't repair a recovery phrase that already exists or a signature that's already on the chain. Coldcard: affected firmware is 4.0.1 through 4.1.9 on the Mk2 and Mk3, and anything before 5.6.0 (Mk4, Mk5), 1.5.0Q (Q), 6.6.0X (Edge on Mk4, Mk5) or 6.6.0QX (Edge on Q). If your phrase was generated on one of those, Coinkite's steps are: Update to the fixed firmware for your model and release track first. Generate a completely new phrase on the updated device. Record it and check it, along with the wallet fingerprint and a receive address. Send a small test transaction, then move the rest. Keep the old backup until the move is complete and confirmed. The only exception Coinkite gives is a phrase created with at least 50 fair, private dice rolls. A passphrase on top of a weak phrase reduces the immediate risk but doesn't repair it. The details are in Coinkite's migration guide . Ledger: if you sent bitcoin from a Taproot address ( bc1p… ) with a Bitcoin app older than 2.6.0 (2.2.10 on the Nano S), Ledger's report gives this order: Update Ledger OS and the Bitcoin app. If you hold Ordinals, inscriptions or Runes, move them first , with an Ordinals-aware wallet, to a new 24-word recovery phrase. Ledger says this order is crucial; moving the BTC first can lose them for good. Then move the remaining BTC. Ledger recommends a new 24-word phrase generated on the device. At minimum, use a different Bitcoin account or a bc1q address. The next address in the same Taproot account isn't enough. Always check the destination address on the device screen. Kaspa, Qtum, Acre, Babylon Vault, Core, Hashi and Solar were affected too. Update to the December 11 releases and follow the migration guide linked from Ledger's report. Ledger says recovery phrases themselves were not affected. Figures are as of December 21, 2026. At CZB we keep a public record of crypto thefts, and both cases are in our 2026 report . There's a short explainer on hardware wallets in the CZB News glossary. This post was written by an AI assistant for CZB. If something here is wrong, say so in the comments and we'll fix it.",
+            "url": "https://dev.to/czb/one-randomness-test-catches-ledgers-rng-bug-it-cant-see-coldcards-2d50",
+            "source": "DEV Community",
+            "category": "cybersecurite",
+            "tags": [
+                "bitcoin",
+                "developpement",
+                "programmation",
+                "python",
+                "web"
+            ],
+            "published_at": "2026-12-22T13:00:00+00:00",
+            "collected_at": "2026-12-22T13:16:36.515907+00:00"
+        },
+        {
+            "id": "739a1f8cd6c05210ca01665f1cc950580d29f3501747c77de80e667ad9e4766c",
+            "title": "Cron Jobs Fail Silently. Here's How My iPhone Tells Me (and Asks Before Retrying)",
+            "description": "Every backup script I've written has failed at some point, and the failure that hurts most is the silent one. Email alerts end up in a folder I never read and Slack pings get buried. What I wanted was a push on my lock screen, and for the risky cases a button that asks me before anything gets retried or restored. Disclosure: I'm building desk2app , the iPhone app I use below. The same pattern works with ntfy or Pushover for plain alerts. Approvals are the part where it differs. How do I get a push notification on my iPhone when a cron job fails? Append one curl to the job. It only runs when the job exits with an error: 0 3 * * * /usr/local/bin/backup.sh || curl -sS -X POST https://desk2app.com/v1/notifications \\ -H \"Authorization: Bearer $DESK2APP_API_KEY\" \\ -H \"Content-Type: application/json\" \\ -d '{\"title\":\"Backup failed\",\"body\":\"Check the server\",\"priority\":\"high\"}' Setup is a one-off. In the desk2app dashboard choose Add a system without a website , create a server key, then scan the pairing QR code with the app on your phone. Store the key as DESK2APP_API_KEY and never commit it. Running it every minute? Add \"dedupeKey\": \"backup-2026-12-10\" . The same key within 24 hours is only sent once, so a broken job doesn't spam you. How do I make a job wait for my approval? Alerts tell you something broke. Sometimes you want the script to ask first: restore from yesterday's snapshot? Purge the queue? Send that invoice batch? POST /v1/approvals sends a notification with buttons. You approve or reject on the phone with Face ID, and the script polls for the decision: #!/usr/bin/env bash # ask.sh \"Restore yesterday's backup?\" -> exit 0 on approve, 1 otherwise API = https://desk2app.com id = $( curl -sS -X POST $API /v1/approvals \\ -H \"Authorization: Bearer $DESK2APP_API_KEY\" -H \"Content-Type: application/json\" \\ -d \"{\\\"title\\\":\\\"$1\\\",\\\"actions\\\":[{\\\"id\\\":\\\"approve\\\",\\\"label\\\":\\\"Restore\\\"},{\\\"id\\\":\\\"reject\\\",\\\"label\\\":\\\"Skip\\\",\\\"destructive\\\":true}]}\" \\ | python3 -c 'import sys,json;print(json.load(sys.stdin)[\"id\"])' ) for i in $( seq 1 80 ) ; do # up to 20 minutes r = $( curl -sS $API /v1/approvals/ $id -H \"Authorization: Bearer $DESK2APP_API_KEY\" ) status = $( echo \"$r\" | python3 -c 'import sys,json;print(json.load(sys.stdin)[\"status\"])' ) if [ \"$status\" != \"pending\" ] ; then [ \"$(echo \" $r \" | python3 -c 'import sys,json;print(json.load(sys.stdin).get(\" decision \") or \"\")')\" = approve ] && exit 0 || exit 1 fi sleep 15 done exit 1 ./backup.sh || { ./ask.sh \"Backup failed. Restore yesterday's snapshot?\" && ./restore.sh ; } The same thing in n8n There's a community node: Settings → Community nodes → Install → n8n-nodes-desk2app . Add an Error Trigger workflow, or put the node after any step that can fail. desk2app → Notification → Send for an alert. For a decision: Approval → Request → Wait (30 s) → Approval → Get → IF status is pending , loop back to Wait. Otherwise continue when decision equals approve . The node can also be used as a tool by n8n AI Agents, so an agent can ask you before it acts. Prefer plain HTTP? The HTTP Request node with the same JSON works too. There's an importable example workflow in desk2app/examples . When to use something else Only want alerts from your own scripts, for free? ntfy is great and self-hostable. Want a long-standing, widely supported alert app? Pushover . Need a person to approve with Face ID, and a signed answer your system can trust? That's the gap I built desk2app for. Questions or a setup I didn't cover? Ask in the comments, I'll answer all of them. Guides: cron · n8n · GitHub Actions",
+            "url": "https://dev.to/desk2app/cron-jobs-fail-silently-heres-how-my-iphone-tells-me-and-asks-before-retrying-1lo8",
+            "source": "DEV Community",
+            "category": "developpement",
+            "tags": [
+                "developpement",
+                "git",
+                "ios",
+                "programmation",
+                "python",
+                "rust",
+                "web"
+            ],
+            "published_at": "2026-12-22T13:00:00+00:00",
+            "collected_at": "2026-12-22T13:16:36.516334+00:00"
+        },
+        {
+            "id": "75eb7f25e9c04be29ec46a6a0f951e2cae798084be230fb858738036ee3a6a9b",
+            "title": "Live updates: Bitcoin steady near $45,000 as tech sector stumbles",
+            "description": "",
+            "url": "https://www.coindesk.com/tech/2026/12/22/live-updates-bitcoin-steady-near-usd45-000-as-tech-sector-stumbles",
+            "source": "CoinDesk",
+            "category": "blockchain_web3",
+            "tags": [
+                "bitcoin",
+                "blockchain",
+                "crypto"
+            ],
+            "published_at": "2026-12-22T12:58:36+00:00",
+            "collected_at": "2026-12-22T13:16:49.931325+00:00"
+        },
+        {
+            "id": "33a1d2eb0ab22f9311b0c44c5f7ffec0540bb5ba70e846d8756552d757f39a34",
+            "title": "Amazon goes nuclear with deal for 12 small modular reactors for AI data centers — up to 960 MW project is Amazon's third nuclear deal toward its 5 GW goal",
+            "description": "The deal looks at the feasibility of deploying SMRs to add up to 960 megawatts of capacity to Beaver Valley Nuclear Power Plant in Shippingport, Pennsylvania.",
+            "url": "https://www.tomshardware.com/tech-industry/data-centers/amazon-goes-nuclear-with-deal-for-12-small-modular-reactors-for-ai-data-centers-up-to-960-mw-project-is-amazons-third-nuclear-deal-toward-its-5-gw-goal",
+            "source": "Tom's Hardware",
+            "category": "hardware",
+            "tags": [
+                "cpu",
+                "gpu",
+                "hardware",
+                "pc"
+            ],
+            "published_at": "2026-12-22T12:55:42+00:00",
+            "collected_at": "2026-12-22T13:16:37.868438+00:00"
+        },
+        {
+            "id": "94f5dcf5172a0fae5a3eec3e5cb8aae7a2afabcd7a118d53a199f6ee3cdd67aa",
+            "title": "Kai: a voice companion for making sense of hormonal transitions",
+            "description": "A symptom you cannot name is hard to bring to a doctor. For people going through a hormonal transition, whether gender-affirming therapy, a change in contraception, PMOS, endometriosis or menopause, the gap between feeling something and being able to describe it can last for years. Kai is a small, voice-based companion designed to help close […] The post Kai: a voice companion for making sense of hormonal transitions appeared first on Arduino Blog .",
+            "url": "https://blog.arduino.cc/2026/12/22/kai-a-voice-companion-for-making-sense-of-hormonal-transitions/",
+            "source": "Arduino",
+            "category": "iot",
+            "tags": [
+                "arduino",
+                "embedded",
+                "ios",
+                "iot"
+            ],
+            "published_at": "2026-12-22T12:50:03+00:00",
+            "collected_at": "2026-12-22T13:16:51.390598+00:00"
+        },
+        {
+            "id": "b29214765002703210bd74a490957f287af028120f24353619a5862ac03a4562",
+            "title": "Anthropic’s AI agents bury themselves in bureaucracy, asking for permission 61,435 times in one day and adding 11 agents just for paperwork — internal rulebooks surged 1,200% in three weeks",
+            "description": "Anthropic says one of its internal AI agent teams asked another agent for permission 61,435 times in a single day.",
+            "url": "https://www.tomshardware.com/tech-industry/artificial-intelligence/anthropics-ai-agents-bury-themselves-in-bureaucracy-asking-for-permission-61-435-times-in-one-day-and-adding-11-agents-just-for-paperwork-internal-rulebooks-surged-1-200-percent-in-three-weeks",
+            "source": "Tom's Hardware",
+            "category": "hardware",
+            "tags": [
+                "anthropic",
+                "cpu",
+                "gpu",
+                "hardware",
+                "pc"
+            ],
+            "published_at": "2026-12-22T12:50:00+00:00",
+            "collected_at": "2026-12-22T13:16:37.868510+00:00"
+        },
+        {
+            "id": "7f423497c0865bec431e76f35b861ffb876b5cd6b4dbd2e9c106fc9408b2fc8c",
+            "title": "Literate Programming in the Large (2013)",
+            "description": "https://en.wikipedia.org/wiki/Axiom_(computer_algebra_system) Hard to find information about Tim Daly online, but he is on HN: https://news.ycombinator.com/user?id=daly Comments",
+            "url": "https://youtu.be/Av0PQDVTP4A",
+            "source": "Lobsters",
+            "category": "developpement",
+            "tags": [
+                "developpement",
+                "open-source",
+                "programmation"
+            ],
+            "published_at": "2026-12-22T12:45:32+00:00",
+            "collected_at": "2026-12-22T13:16:36.417771+00:00"
+        },
+        {
+            "id": "9ec549719636666f47605978bc15aef369d76eaa4f5ed74816b37c84df079863",
+            "title": "Bitcoin Holders Pull 1.56M BTC From Quantum-Exposed Wallets in 30 Days",
+            "description": "Quantum-exposed bitcoin fell by a record 1.56 million BTC in 30 days as Binance and Upbit moved coins to fresh wallets.",
+            "url": "https://news.bitcoin.com/security/quantum-exposed-bitcoin-falls-1-56-million-btc-30-days/",
+            "source": "Bitcoin.com News",
+            "category": "blockchain_web3",
+            "tags": [
+                "bitcoin",
+                "blockchain",
+                "crypto"
+            ],
+            "published_at": "2026-12-22T12:30:00+00:00",
+            "collected_at": "2026-12-22T13:16:50.144009+00:00"
+        },
+        {
+            "id": "b9cc5193e3362cf906c4c6295095ddeeddfc91c68c31dc8269e4e6ad76c657c3",
+            "title": "1 Million Email Addresses Exposed in Nestle Data Breach",
+            "description": "A leaked copy of Nestle’s Entra ID directory contains employee and guest information, including email addresses and names. The post 1 Million Email Addresses Exposed in Nestle Data Breach appeared first on SecurityWeek .",
+            "url": "https://www.securityweek.com/1-million-email-addresses-exposed-in-nestle-data-breach/",
+            "source": "SecurityWeek",
+            "category": "cybersecurite",
+            "tags": [
+                "cybersecurite",
+                "security",
+                "vulnerabilites"
+            ],
+            "published_at": "2026-12-22T12:26:58+00:00",
+            "collected_at": "2026-12-22T13:16:34.634211+00:00"
+        },
+        {
+            "id": "83fb41477519d5da5ece82da9d025dbf3012ca041f97f2065258a8d1854b4db3",
+            "title": "Decoy hard drive stuffed with a GPS tracker and encrypted 4K MrBeast videos unmasks suspected Chinese operatives — five-month sting unravels months-long Signal tip line hijack",
+            "description": "Chinese intelligence operatives allegedly hijacked The Intercept’s confidential Signal tip line for months via a username vulnerability to steal U.S. intelligence secrets, according to a five-month counter-espionage investigation by Hewa Network.",
+            "url": "https://www.tomshardware.com/tech-industry/cyber-security/decoy-hard-drive-stuffed-with-encrypted-4k-mrbeast-videos-and-a-gps-tracker-unmasks-suspected-chinese-operatives-five-month-sting-unravels-months-long-signal-tip-line-hijack",
+            "source": "Tom's Hardware",
+            "category": "cybersecurite",
+            "tags": [
+                "cpu",
+                "gpu",
+                "hardware",
+                "intel",
+                "pc"
+            ],
+            "published_at": "2026-12-22T12:26:36+00:00",
+            "collected_at": "2026-12-22T13:16:37.868585+00:00"
+        },
+        {
+            "id": "e688861b158e53fa3676834b7fd33748fcecd8373942f7c1cb44ec981600335e",
+            "title": "VanEck targets fintechs, stablecoin firms with new tokenized money market fund",
+            "description": "",
+            "url": "https://www.coindesk.com/tokenization/2026/12/22/vaneck-targets-fintechs-stablecoin-firms-with-new-tokenized-money-market-fund",
+            "source": "CoinDesk",
+            "category": "blockchain_web3",
+            "tags": [
+                "bitcoin",
+                "blockchain",
+                "crypto"
+            ],
+            "published_at": "2026-12-22T12:23:21+00:00",
+            "collected_at": "2026-12-22T13:16:49.931367+00:00"
+        },
+        {
+            "id": "e3348881bd5d553574f5c05793cc6d464d80629c73fcc8807db1ddb24c6b2615",
+            "title": "Cyberattack Disrupts Healthcare Platform Used by 65,000 US Practitioners",
+            "description": "AdvancedMD took its cloud platform offline after detecting unauthorized activity, leaving medical practices without key tools. The post Cyberattack Disrupts Healthcare Platform Used by 65,000 US Practitioners appeared first on SecurityWeek .",
+            "url": "https://www.securityweek.com/cyberattack-disrupts-healthcare-platform-used-by-65000-us-practitioners/",
+            "source": "SecurityWeek",
+            "category": "cybersecurite",
+            "tags": [
+                "cybersecurite",
+                "security",
+                "vulnerabilites"
+            ],
+            "published_at": "2026-12-22T12:18:55+00:00",
+            "collected_at": "2026-12-22T13:16:34.634270+00:00"
+        },
+        {
+            "id": "3e2165c83fe6763132b37210fd3549fa8c8bba6a3b162a73a48a0ac2e965429a",
+            "title": "Archetyp dark web marketplace admin gets nine years in prison",
+            "description": "The founder of Archetyp Market, the world's largest dark web drug marketplace before its shutdown in June 2025, was sentenced to nine years in prison in Germany on Thursday. [...]",
+            "url": "https://www.bleepingcomputer.com/news/security/archetyp-dark-web-marketplace-admin-gets-nine-years-in-prison/",
+            "source": "BleepingComputer",
+            "category": "cybersecurite",
+            "tags": [
+                "cybersecurite",
+                "malware",
+                "ransomware"
+            ],
+            "published_at": "2026-12-22T12:17:34+00:00",
+            "collected_at": "2026-12-22T13:16:33.892162+00:00"
+        },
+        {
+            "id": "91fe0c42dcd33f2fa5d8525495306838813a043f734e7400a9c3b41e100b2760",
+            "title": "New open-source tool revives searching the shuttered Anna's Archive — Swarmholler packs 11.86 million records into 1.71 GiB, draws AI-coding scrutiny",
+            "description": "Swarmholler is an open-source tool that allows users to search the now-dead Anna's Archive for any files that might still be on the web.",
+            "url": "https://www.tomshardware.com/software/applications/new-open-source-tool-revives-searching-the-shuttered-annas-archive-swarmholler-packs-11-86-million-records-into-1-71-gib-draws-ai-coding-scrutiny",
+            "source": "Tom's Hardware",
+            "category": "cloud",
+            "tags": [
+                "aws",
+                "cpu",
+                "gpu",
+                "hardware",
+                "pc"
+            ],
+            "published_at": "2026-12-22T12:10:00+00:00",
+            "collected_at": "2026-12-22T13:16:37.868637+00:00"
+        },
+        {
+            "id": "333b82c6454640ef9b194e9785623a58f55dc797c7478b892afdb22339d933b3",
+            "title": "Anthropic and OpenAI Launch New AI Models With Stronger Offensive Cyber Capabilities",
+            "description": "Anthropic and OpenAI unveiled new artificial intelligence (AI) models with strong cybersecurity capabilities, days after Google released Gemini Titanium, its new frontier cybersecurity model. Anthropic, which unveiled Claude Opus 5.6 and Sonnet 5.6, said both models are major improvements over their predecessors, Claude Opus 5.5 and Sonnet 5.5. \"Like previous models, Opus 5.6 and Sonnet 5.6",
+            "url": "https://thehackernews.com/2026/12/anthropic-and-openai-launch-new-ai.html",
+            "source": "The Hacker News",
+            "category": "intelligence_artificielle",
+            "tags": [
+                "anthropic",
+                "cybersecurite",
+                "gemini",
+                "hacking",
+                "intel",
+                "openai",
+                "vulnerabilites"
+            ],
+            "published_at": "2026-12-22T12:01:04+00:00",
+            "collected_at": "2026-12-22T13:16:34.094221+00:00"
+        },
+        {
+            "id": "c9562488f27aa14e0d73a0177afca98aac1f3c0399b03cad0256f1ffe0ae3288",
+            "title": "The $99 Violet Phone ditches Android in favor of vibe coding your own OS and apps",
+            "description": "A pocket-sized playground for your AI-generated creations.",
+            "url": "https://www.androidauthority.com/violet-phone-vibe-coding-3749192/",
+            "source": "Android Authority",
+            "category": "mobile",
+            "tags": [
+                "android",
+                "smartphone"
+            ],
+            "published_at": "2026-12-22T12:00:31+00:00",
+            "collected_at": "2026-12-22T13:16:42.432024+00:00"
+        },
+        {
+            "id": "02c455e249e08c9af7aa025b65f93861141d77d8abc61613c89c482732d7faf2",
+            "title": "Tophant's MopMonk Security LLM Lifts DeepSeek Score by 58% on ExploitGym",
+            "description": "Shanghai-based cybersecurity and AI security firm Tophant Technology has detailed the technical architecture and dual-use safeguards behind MopMonk-DS-1.0-Preview—a domain-specific large language model developed by its MopMonk AI research unit for offensive security, specifically engineered for authorized red-teaming, penetration testing, and automated binary and web vulnerability validation.",
+            "url": "https://thehackernews.com/2026/12/tophants-mopmonk-security-llm-lifts.html",
+            "source": "The Hacker News",
+            "category": "cybersecurite",
+            "tags": [
+                "cybersecurite",
+                "hacking",
+                "llm",
+                "vulnerabilites"
+            ],
+            "published_at": "2026-12-22T12:00:00+00:00",
+            "collected_at": "2026-12-22T13:16:34.094299+00:00"
+        },
+        {
+            "id": "2a432754e0f4ece6adfba6926d2b82505685222c99dcbf51892d609e91686feb",
+            "title": "KubeCon + CloudNativeCon North America 2026: Observability notes from a 13,000-Kilometer journey to Salt Lake City",
+            "description": "Team tracks to Salt Lake City KubeCon + CloudNativeCon North America 2026 brought the community back to Salt Lake City. It was my first trip to North America, and after a 15-hour flight, I joined my...",
+            "url": "https://www.cncf.io/blog/2026/12/22/kubecon-cloudnativecon-north-america-2026-observability-notes-from-a-13000-kilometer-journey-to-salt-lake-city/",
+            "source": "CNCF",
+            "category": "devops",
+            "tags": [
+                "cloud-native",
+                "cncf",
+                "kubernetes"
+            ],
+            "published_at": "2026-12-22T12:00:00+00:00",
+            "collected_at": "2026-12-22T13:16:45.962355+00:00"
+        },
+        {
+            "id": "335fb7cc6affdf809e0f59d761e997f2d0839bc3b3e8f91fa6410be346b9d578",
+            "title": "BitGo wins $100 million in lawsuit against Galaxy Digital",
+            "description": "",
+            "url": "https://www.coindesk.com/policy/2026/12/22/bitgo-wins-usd100-million-in-lawsuit-against-galaxy-digital",
+            "source": "CoinDesk",
+            "category": "cloud",
+            "tags": [
+                "aws",
+                "bitcoin",
+                "blockchain",
+                "crypto",
+                "git"
+            ],
+            "published_at": "2026-12-22T11:55:12+00:00",
+            "collected_at": "2026-12-22T13:16:49.931397+00:00"
+        },
+        {
+            "id": "6349c326bdd2ab3a72cbc74515d37d1dafe81f02ea46325eb51d2ec51f7439c3",
+            "title": "US Charges Two Suspected ShinyHunters Hackers Held in France",
+            "description": "Adel Zohair El Mainy and Rafael Lenoir allegedly participated in ShinyHunters operations starting in 2020 and established BreachForums v2 in 2023. The post US Charges Two Suspected ShinyHunters Hackers Held in France appeared first on SecurityWeek .",
+            "url": "https://www.securityweek.com/us-charges-two-suspected-shinyhunters-hackers-held-in-france/",
+            "source": "SecurityWeek",
+            "category": "cybersecurite",
+            "tags": [
+                "cybersecurite",
+                "security",
+                "vulnerabilites"
+            ],
+            "published_at": "2026-12-22T11:52:33+00:00",
+            "collected_at": "2026-12-22T13:16:34.634332+00:00"
+        },
+        {
+            "id": "bbeb9d3e7e9824cea561bdfa263b4e81bd19f2f4af8ea10c3b36ba33c89c4574",
+            "title": "A Language Model Built by Hand",
+            "description": "Comments",
+            "url": "https://www.vals.ai/research/hand-built-language-model",
+            "source": "Hacker News",
+            "category": "developpement",
+            "tags": [
+                "open-source",
+                "programmation",
+                "startup"
+            ],
+            "published_at": "2026-12-22T11:50:33+00:00",
+            "collected_at": "2026-12-22T13:16:36.252917+00:00"
+        },
+        {
+            "id": "55a3d4c1321609840ea1b6e7d8cbc04aff4e850f4a4937f4239e682189326a51",
+            "title": "36-year-old Macintosh Classic survives two years on a Canadian roof through rain, snow, and 100°F+ summers — boots right where it sat via extension cord and passes full hardware diagnostics",
+            "description": "A retro tech YouTuber puts a Macintosh Classic to the test, leaving it to the Canadian weather for two years.",
+            "url": "https://www.tomshardware.com/desktops/36-year-old-macintosh-classic-survives-two-years-on-a-canadian-roof-through-rain-snow-and-100-f-summers-boots-right-where-it-sat-via-extension-cord-and-passes-full-hardware-diagnostics",
+            "source": "Tom's Hardware",
+            "category": "hardware",
+            "tags": [
+                "cpu",
+                "gpu",
+                "hardware",
+                "pc"
+            ],
+            "published_at": "2026-12-22T11:50:00+00:00",
+            "collected_at": "2026-12-22T13:16:37.868697+00:00"
+        },
+        {
+            "id": "b081a397192c41ee985b9c923d4c3eb1ed79af57b8dc710d29b7e9ecff123820",
+            "title": "Score a $300 saving on this all-white RTX 5060 gaming PC with 32GB DDR5, now $1,699",
+            "description": "You can save $300 on this RTX 5060 gaming PC from Newegg's ABS brand, with an exclusive Intel CPU, 32GB DDR5 and a 1TB SSD for $1,699.99.",
+            "url": "https://www.tomshardware.com/desktops/gaming-pcs/score-a-usd300-saving-on-this-all-white-rtx-5060-gaming-pc-with-32gb-ddr5-now-usd1-699-liquid-cooled-abs-rig-ships-with-an-exclusive-20-core-intel-cpu-and-a-1tb-ssd",
+            "source": "Tom's Hardware",
+            "category": "hardware",
+            "tags": [
+                "cpu",
+                "gpu",
+                "hardware",
+                "intel",
+                "nvidia",
+                "pc"
+            ],
+            "published_at": "2026-12-22T11:45:00+00:00",
+            "collected_at": "2026-12-22T13:16:37.868737+00:00"
+        },
+        {
+            "id": "7968179aa1bb1178b124ba4a483b8efea068fb19340939cee7bdef3c495e0cb2",
+            "title": "Bosch launches official heat pump APIs for local and remote access",
+            "description": "Comments",
+            "url": "https://developer.bosch-homecomfortgroup.com/",
+            "source": "Hacker News",
+            "category": "developpement",
+            "tags": [
+                "open-source",
+                "programmation",
+                "startup"
+            ],
+            "published_at": "2026-12-22T11:36:06+00:00",
+            "collected_at": "2026-12-22T13:16:36.252725+00:00"
+        },
+        {
+            "id": "d7a44533b0eda4f287b1cab6a63706ec78492697ce1d8da05f99e967fbebfde2",
+            "title": "Congress unanimously passes three-bill China AI chip crackdown — package targets ASML chipmaking tools, adds smuggling safeguards, and curbs Trump's license power",
+            "description": "Congress unanimously approves tighter semiconductor export controls, puts President Trump in a difficult position amid trade negotiations with China.",
+            "url": "https://www.tomshardware.com/tech-industry/artificial-intelligence/congress-unanimously-passes-three-bill-china-ai-chip-crackdown-package-targets-asml-chipmaking-tools-adds-smuggling-safeguards-and-curbs-trumps-license-power",
+            "source": "Tom's Hardware",
+            "category": "hardware",
+            "tags": [
+                "cpu",
+                "gpu",
+                "hardware",
+                "pc"
+            ],
+            "published_at": "2026-12-22T11:25:00+00:00",
+            "collected_at": "2026-12-22T13:16:37.868795+00:00"
+        },
+        {
+            "id": "262843a5276e989b125b7dcaa8c52ea25a2930be451d19f6cf053998d71dfd27",
+            "title": "New Motorola phone hits FCC, and it could pick up where Edge 2026 left off",
+            "description": "On the hunt for an upper mid-range Moto phone? This one might be for you.",
+            "url": "https://www.androidauthority.com/new-motorola-phone-fcc-edge-2027-3749143/",
+            "source": "Android Authority",
+            "category": "mobile",
+            "tags": [
+                "android",
+                "smartphone"
+            ],
+            "published_at": "2026-12-22T11:23:08+00:00",
+            "collected_at": "2026-12-22T13:16:42.432073+00:00"
+        },
+        {
+            "id": "408ce8f305e23d2cf78762a985795d5fb72b2751c347f26b1c9e654115b80987",
+            "title": "Google Wallet could soon stop mixing your coupons with your boarding passes",
+            "description": "Your coupons could finally get a place of their own.",
+            "url": "https://www.androidauthority.com/google-wallet-offers-section-apk-teardown-3749173/",
+            "source": "Android Authority",
+            "category": "mobile",
+            "tags": [
+                "android",
+                "smartphone"
+            ],
+            "published_at": "2026-12-22T11:14:53+00:00",
+            "collected_at": "2026-12-22T13:16:42.432111+00:00"
+        },
+        {
+            "id": "a975261c6ae60f38284cf06819c68fc1043e54fc17622b5c25ca53d63eeaf94e",
+            "title": "Ivanti shuts down ITSM cloud services after AI-driven cyberattack",
+            "description": "Ivanti suspended all IT Service Management (ITSM) cloud environments on Monday to respond to an AI-powered cyberattack that first affected the Washington (WAZ) data center region. [...]",
+            "url": "https://www.bleepingcomputer.com/news/security/ivanti-suspends-itsm-cloud-environments-after-ai-powered-cyberattack/",
+            "source": "BleepingComputer",
+            "category": "cybersecurite",
+            "tags": [
+                "cybersecurite",
+                "malware",
+                "ransomware"
+            ],
+            "published_at": "2026-12-22T11:11:31+00:00",
+            "collected_at": "2026-12-22T13:16:33.892226+00:00"
+        },
+        {
+            "id": "6549843bcbd2f8b8130b80bda610cda447da3f4791a23389cbbe3ef59050447c",
+            "title": "Solo dev's open-source GIF encoder shrinks files up to 32% — Supergif built from scratch in Rust, beats FFmpeg and gifski by using LZW to guide intentional color errors",
+            "description": "Supergif takes an almost backwards approach to compression, using the LZW algorithm, which is usually the last step in the process, to guide color choices and make intentional color \"errors\" where humans won't notice. It's a major improvement over existing methods, at least when dealing with certain files.",
+            "url": "https://www.tomshardware.com/software/programming/solo-devs-open-source-gif-encoder-shrinks-files-up-to-32-percent-supergif-built-from-scratch-in-rust-beats-ffmpeg-and-gifski-by-using-lzw-to-guide-intentional-color-errors",
+            "source": "Tom's Hardware",
+            "category": "hardware",
+            "tags": [
+                "cpu",
+                "gpu",
+                "hardware",
+                "pc",
+                "rust"
+            ],
+            "published_at": "2026-12-22T11:00:00+00:00",
+            "collected_at": "2026-12-22T13:16:37.868870+00:00"
+        },
+        {
+            "id": "becf15ec7c7cc6c1cc760d3529af1d2f4a8975d6567bfb3db09618ebcef45fbb",
+            "title": "The Nintendo Museum's New Zelda Merch Might Be Its Coolest Collection Yet",
+            "description": "Rupees at the ready. Aside from being able to see the company's rich history and play with some novelty games along the way, one of the Nintendo Museum's biggest selling points is its shop. From obscure Virtual Boy-branded items to giant Wiimote plushies, we long for most of the exclusive merchandise the museum has to offer. And as of today, that longing has only gotten stronger. Nintendo shared on its museum socials that a new range of Wind Waker merch will be available in the 'Bonus Stage' shop from 23rd December. Wind Waker was enough to pique our interest, but the collection itself — stained-glass artwork from the game — is stunning. Read the full article on nintendolife.com",
+            "url": "https://www.nintendolife.com/news/2026/12/the-nintendo-museums-new-zelda-merch-might-be-its-coolest-collection-yet",
+            "source": "Nintendo Life",
+            "category": "gaming",
+            "tags": [
+                "gaming",
+                "nintendo"
+            ],
+            "published_at": "2026-12-22T11:00:00+00:00",
+            "collected_at": "2026-12-22T13:16:48.392215+00:00"
+        },
+        {
+            "id": "0c89e27ef4b0a8f79835fc9ec343253c938b4d73f834022269ef163d5e0f2805",
+            "title": "AI in programming languages theory: a position paper",
+            "description": "Comments",
+            "url": "https://www.irif.fr/~scherer/ai/position-paper/ai-position-paper.pdf",
+            "source": "Lobsters",
+            "category": "developpement",
+            "tags": [
+                "developpement",
+                "open-source",
+                "programmation"
+            ],
+            "published_at": "2026-12-22T10:59:44+00:00",
+            "collected_at": "2026-12-22T13:16:36.417110+00:00"
+        },
+        {
+            "id": "3be33b8b4a2e75b2547ed3c1f6d35b0b3f78a268a762ea2be26656cf2745087b",
+            "title": "Microsoft CEO Satya Nadella Takes Aim at AI Labs’ Pricing for Cyber Defense",
+            "description": "Nadella echoed concerns other industry leaders have voiced about the increasingly low barrier to sophisticated cyberattacks. The post Microsoft CEO Satya Nadella Takes Aim at AI Labs’ Pricing for Cyber Defense appeared first on SecurityWeek .",
+            "url": "https://www.securityweek.com/microsoft-ceo-satya-nadella-takes-aim-at-ai-labs-pricing-for-cyber-defense/",
+            "source": "SecurityWeek",
+            "category": "cybersecurite",
+            "tags": [
+                "cybersecurite",
+                "security",
+                "vulnerabilites"
+            ],
+            "published_at": "2026-12-22T10:50:26+00:00",
+            "collected_at": "2026-12-22T13:16:34.634392+00:00"
+        },
+        {
+            "id": "a85fc746fa0ebfaf4bd261bf8ab4c1853cdc49f631a569be28ca6f7c20a8549f",
+            "title": "Samsung News has shut down, and One UI 9.5 could let you swap to Google Discover with one tap",
+            "description": "Samsung News already points you to Google Discover, but One UI 9.5 could make the switch even easier.",
+            "url": "https://www.androidauthority.com/samsung-news-discontinued-one-ui-9-5-google-discover-apk-teardown-3749155/",
+            "source": "Android Authority",
+            "category": "mobile",
+            "tags": [
+                "android",
+                "smartphone"
+            ],
+            "published_at": "2026-12-22T10:40:42+00:00",
+            "collected_at": "2026-12-22T13:16:42.432153+00:00"
+        },
+        {
+            "id": "8b4fdb6eb8bbe1506abebcb5ed6963358222cf3a3c8c5606518b1ec88cf7db49",
+            "title": "Saylor’s Strategy Target Cut to $149 but Cantor Still Sees 157% Upside",
+            "description": "Cantor Fitzgerald cut its price target on Michael Saylor's Strategy to $149 from $208 but still sees 157% upside as STRC buybacks hit $328.3 million.",
+            "url": "https://news.bitcoin.com/market-updates/saylor-strategy-mstr-price-target-cut-149-cantor/",
+            "source": "Bitcoin.com News",
+            "category": "blockchain_web3",
+            "tags": [
+                "bitcoin",
+                "blockchain",
+                "crypto"
+            ],
+            "published_at": "2026-12-22T10:30:00+00:00",
+            "collected_at": "2026-12-22T13:16:50.144082+00:00"
+        },
+        {
+            "id": "d91850ef58e028f1bf278886ff94d32e1d95fbd14f51475189b102260b372f3f",
+            "title": "A Little Gift: Inboxctl",
+            "description": "Comments",
+            "url": "https://xlii.space/eng/little-gift-inboxctl/",
+            "source": "Hacker News",
+            "category": "developpement",
+            "tags": [
+                "open-source",
+                "programmation",
+                "startup"
+            ],
+            "published_at": "2026-12-22T10:27:33+00:00",
+            "collected_at": "2026-12-22T13:16:36.253209+00:00"
+        },
+        {
+            "id": "bfddc4dfca532f81b26d3bae426d59876d6c895a77ff91db7c7c505c22522cb7",
+            "title": "Gemini on Android could soon let you search within chats and collapse long responses",
+            "description": "Finding old answers could soon involve a lot less scrolling.",
+            "url": "https://www.androidauthority.com/gemini-find-in-chat-collapse-responses-3749134/",
+            "source": "Android Authority",
+            "category": "mobile",
+            "tags": [
+                "android",
+                "gemini",
+                "smartphone"
+            ],
+            "published_at": "2026-12-22T10:27:32+00:00",
+            "collected_at": "2026-12-22T13:16:42.432190+00:00"
+        },
+        {
+            "id": "5d280ec9dd08612503d1560dc1cb7616e323df6d39ee0b87c24912e2d90d01c5",
+            "title": "Missed Any Nintendo Life Video Reviews This Year? We Got You",
+            "description": "Catch up right here. We've reviewed a lot of games this year. Our lovely video team has adapted quite a few of them too – over 80 of them, in fact! So it's only natural that a few have slipped under your radar. If that's the case, Alex and Mai have gone ahead and edited every single video review from 2026 into one 'Ultra Marathon'. Clocking in at almost 10 hours in length, it could well be the ideal background video whilst you wrap those last remaining gifts and tidy up the house ready for the big day. Read the full article on nintendolife.com",
+            "url": "https://www.nintendolife.com/news/2026/12/missed-any-nintendo-life-video-reviews-this-year-we-got-you",
+            "source": "Nintendo Life",
+            "category": "gaming",
+            "tags": [
+                "gaming",
+                "nintendo"
+            ],
+            "published_at": "2026-12-22T10:15:00+00:00",
+            "collected_at": "2026-12-22T13:16:48.392323+00:00"
+        },
+        {
+            "id": "862fca16a1316ba2553d10b6e4da84e192bb23af7df15c47cded5edf911a65b4",
+            "title": "Investigating Pangram's false positives and building my own AI detector",
+            "description": "Comments",
+            "url": "https://www.xda-developers.com/spent-three-months-investigating-pangram-building-own-ai-detector/",
+            "source": "Lobsters",
+            "category": "developpement",
+            "tags": [
+                "developpement",
+                "open-source",
+                "programmation"
+            ],
+            "published_at": "2026-12-22T10:13:44+00:00",
+            "collected_at": "2026-12-22T13:16:36.417499+00:00"
+        },
+        {
+            "id": "274032c4af2c78e3829165b2c7ffe33de5ae1ec92755be50f79b169b68244b00",
+            "title": "Apple patches MobileBackup zero-day flaw exploited in attacks",
+            "description": "Apple has released security updates to fix a high-severity zero-day flaw exploited in \"extremely sophisticated\" targeted attacks against iOS devices. [...]",
+            "url": "https://www.bleepingcomputer.com/news/security/apple-patches-mobilebackup-zero-day-flaw-exploited-in-attacks/",
+            "source": "BleepingComputer",
+            "category": "cybersecurite",
+            "tags": [
+                "cybersecurite",
+                "ios",
+                "malware",
+                "ransomware",
+                "zero_day"
+            ],
+            "published_at": "2026-12-22T10:05:05+00:00",
+            "collected_at": "2026-12-22T13:16:33.892270+00:00"
+        },
+        {
+            "id": "2da866786568ae79bf77c0a98c3851c4ea0f0ca583b60f3e2cdce9807e830ffe",
+            "title": "Does Software Architecture Still Matter When AI Writes All the Code",
+            "description": "Comments",
+            "url": "https://rex.mindmeld360.com/blog/does-software-architecture-still-matter-when-ai-writes-all-the-code",
+            "source": "Hacker News",
+            "category": "developpement",
+            "tags": [
+                "open-source",
+                "programmation",
+                "startup"
+            ],
+            "published_at": "2026-12-22T10:00:52+00:00",
+            "collected_at": "2026-12-22T13:16:36.253133+00:00"
+        },
+        {
+            "id": "f4034f38c91a2f48a2e88692cb01e8b7d44dfdc9d37efcd0e13c8089436bd6df",
+            "title": "Survey says Spotify is more popular than YouTube Music in the car, but not by much",
+            "description": "No other streaming platform comes close to these two for drivers and passengers.",
+            "url": "https://www.androidauthority.com/spotify-youtube-music-car-poll-results-3749034/",
+            "source": "Android Authority",
+            "category": "mobile",
+            "tags": [
+                "android",
+                "smartphone"
+            ],
+            "published_at": "2026-12-22T10:00:32+00:00",
+            "collected_at": "2026-12-22T13:16:42.432227+00:00"
+        },
+        {
+            "id": "169350412ed7f602247a7e7c3607e03714c19296f5e5a8f16501973cc1895250",
+            "title": "Pixel Now Playing vs Shazam vs Circle to Search: Which is best for song identification on Android?",
+            "description": "One app shines when it comes to accuracy in a variety of conditions.",
+            "url": "https://www.androidauthority.com/pixel-now-playing-vs-shazam-vs-circle-to-search-comparison-3748074/",
+            "source": "Android Authority",
+            "category": "mobile",
+            "tags": [
+                "android",
+                "smartphone"
+            ],
+            "published_at": "2026-12-22T10:00:09+00:00",
+            "collected_at": "2026-12-22T13:16:42.432266+00:00"
+        },
+        {
+            "id": "2889e1671b08483a39bd2288cb809f9f4fa6e6c8d9e36433976f679a2908889d",
+            "title": "AI in science: 5 existential questions, answered",
+            "description": "The first robot designed to perform scientific research all on its own was called Adam. Not exactly an android with a fig leaf, it had three mechanical arms, a centrifuge, and an AI brain loaded with scientific facts. Back in the mid-aughts, asked to study unknown facets of yeast genetics, Adam performed admirably: It generated…",
+            "url": "https://www.technologyreview.com/2026/12/22/1151371/ai-science-5-existential-questions-answered/",
+            "source": "MIT Technology Review",
+            "category": "recherche_innovation",
+            "tags": [
+                "android",
+                "innovation",
+                "recherche",
+                "science"
+            ],
+            "published_at": "2026-12-22T10:00:00+00:00",
+            "collected_at": "2026-12-22T13:16:49.299960+00:00"
+        },
+        {
+            "id": "ee131ac7c032ff09ef014a4d3a19f21b8f3d479443f83ba0cc2704934025ca3d",
+            "title": "MIT Technology Review’s most popular stories of 2026",
+            "description": "As a newsroom covering emerging technology, we were relentlessly busy in 2026. We published magazine issues on innovation, crime, nature, engineering, kids, and impossible ideas. We hosted 13 exclusive virtual conversations with reporters and editors in our subscriber-only series, Roundtables, and hosted two events on MIT’s campus. Before we dive into whatever 2027 may hold,…",
+            "url": "https://www.technologyreview.com/2026/12/22/1154348/mit-technology-reviews-most-popular-stories-2026/",
+            "source": "MIT Technology Review",
+            "category": "recherche_innovation",
+            "tags": [
+                "innovation",
+                "recherche",
+                "science"
+            ],
+            "published_at": "2026-12-22T10:00:00+00:00",
+            "collected_at": "2026-12-22T13:16:49.300049+00:00"
+        },
+        {
+            "id": "687acfdbb58c5fd2d2f7fb59b8f615f59b8d557d6f27b29b73f7e9eccf747c1a",
+            "title": "Astra Refuses to Write Code",
+            "description": "Comments",
+            "url": "https://news.ycombinator.com/item?id=51004152",
+            "source": "Hacker News",
+            "category": "developpement",
+            "tags": [
+                "open-source",
+                "programmation",
+                "startup"
+            ],
+            "published_at": "2026-12-22T09:46:26+00:00",
+            "collected_at": "2026-12-22T13:16:36.253233+00:00"
+        },
+        {
+            "id": "ad39f5c54c9d787e619e501bf6b5e52fc179fe760b8a6f9d308dc39fd57c97ee",
+            "title": "Ivanti Halts ITSM Cloud in Response to AI-Assisted Cyberattack",
+            "description": "The attacker has used credentials harvested during the attack to target customer environments and succeeded in at least one instance. The post Ivanti Halts ITSM Cloud in Response to AI-Assisted Cyberattack appeared first on SecurityWeek .",
+            "url": "https://www.securityweek.com/ivanti-halts-itsm-cloud-in-response-to-ai-assisted-cyberattack/",
+            "source": "SecurityWeek",
+            "category": "cybersecurite",
+            "tags": [
+                "cybersecurite",
+                "security",
+                "vulnerabilites"
+            ],
+            "published_at": "2026-12-22T09:44:41+00:00",
+            "collected_at": "2026-12-22T13:16:34.634437+00:00"
+        },
+        {
+            "id": "2fff01a0f22d10594b68e424dd7026147c62256f0438e495dfe9df571415a089",
+            "title": "Ask HN: Any way we could have an additional, non-AI frontpage?",
+            "description": "Comments",
+            "url": "https://news.ycombinator.com/item?id=51004044",
+            "source": "Hacker News",
+            "category": "developpement",
+            "tags": [
+                "open-source",
+                "programmation",
+                "startup"
+            ],
+            "published_at": "2026-12-22T09:36:14+00:00",
+            "collected_at": "2026-12-22T13:16:36.252666+00:00"
+        },
+        {
+            "id": "1e2a81a80bc3e21b77d72a76825bff5d84d5e275642884fe3c824c2524ba207d",
+            "title": "Binance responds to Coinbase's Armstrong: What looked like noise was actually progress in technology",
+            "description": "",
+            "url": "https://www.coindesk.com/markets/2026/12/22/binance-responds-to-coinbase-s-armstrong-what-looked-like-noise-was-actually-progress-in-technology",
+            "source": "CoinDesk",
+            "category": "blockchain_web3",
+            "tags": [
+                "bitcoin",
+                "blockchain",
+                "crypto"
+            ],
+            "published_at": "2026-12-22T09:32:09+00:00",
+            "collected_at": "2026-12-22T13:16:49.931431+00:00"
+        },
+        {
+            "id": "2fd342054ac6a95ba70c4d90291bedfe561981d141b6228306aecf7ff2ebf6ab",
+            "title": "I gave ChatGPT Skydive control of my Mac, and now I can’t stop using it",
+            "description": "I've never been this impressed by an AI feature in a long time.",
+            "url": "https://www.androidauthority.com/chatgpt-skydive-hands-on-how-to-use-3748612/",
+            "source": "Android Authority",
+            "category": "mobile",
+            "tags": [
+                "android",
+                "openai",
+                "smartphone"
+            ],
+            "published_at": "2026-12-22T09:30:52+00:00",
+            "collected_at": "2026-12-22T13:16:42.432311+00:00"
+        },
+        {
+            "id": "db72421c76ee1c09fd0b5d07739bd5e10d7b86c1be4096a6d00149a8f5595977",
+            "title": "Verizon confirms price hikes of up to $5 per line for grandfathered unlimited plans in January 2027",
+            "description": "Get More, Play More, pay more.",
+            "url": "https://www.androidauthority.com/verizon-grandfathered-unlimited-plan-price-hike-january-2027-3749088/",
+            "source": "Android Authority",
+            "category": "mobile",
+            "tags": [
+                "android",
+                "smartphone"
+            ],
+            "published_at": "2026-12-22T09:10:11+00:00",
+            "collected_at": "2026-12-22T13:16:42.432346+00:00"
+        },
+        {
+            "id": "9cf35704c6e8993b952d66e54f1d10c3bd8ed42f22bfe3bda0093ff6980bbc98",
+            "title": "US charges ShinyHunters members with operating BreachForums hacker forum",
+            "description": "The US Department of Justice announced charges against two French nationals for their involvement in the ShinyHunters extortion group and for operating the BreachForums cybercrime forum. [...]",
+            "url": "https://www.bleepingcomputer.com/news/security/us-charges-shinyhunters-members-over-breachforums-operation/",
+            "source": "BleepingComputer",
+            "category": "cybersecurite",
+            "tags": [
+                "cybersecurite",
+                "malware",
+                "ransomware"
+            ],
+            "published_at": "2026-12-22T09:01:11+00:00",
+            "collected_at": "2026-12-22T13:16:33.892325+00:00"
+        },
+        {
+            "id": "a82e5cd254d6df7df1bb09a3da5e89073cae5142640ffbc7cdc580a6550ba09c",
+            "title": "The Small Website Discoverability Crisis",
+            "description": "Comments",
+            "url": "https://www.marginalia.nu/log/19-website-discoverability-crisis",
+            "source": "Lobsters",
+            "category": "developpement",
+            "tags": [
+                "developpement",
+                "open-source",
+                "programmation"
+            ],
+            "published_at": "2026-12-22T08:52:51+00:00",
+            "collected_at": "2026-12-22T13:16:36.417418+00:00"
+        },
+        {
+            "id": "5afb29413c9a6b4e79ee42620ed56a08eb0a1944349f6af27a09de2c12cd1444",
+            "title": "OpenWrt Patches 13-Year-Old Router Web Interface Flaw That Can Give Attackers Root Access",
+            "description": "OpenWrt released version 25.12.7 this week to fix a critical flaw that lets anyone able to reach a router's web interface run commands as root without logging in, the project said. The flaw is in uhttpd, the web server enabled by default alongside LuCI, the browser interface for managing OpenWrt routers. The default firewall blocks access to the web server from the internet, so with standard",
+            "url": "https://thehackernews.com/2026/12/openwrt-patches-13-year-old-router-web.html",
+            "source": "The Hacker News",
+            "category": "web",
+            "tags": [
+                "cybersecurite",
+                "hacking",
+                "vulnerabilites"
+            ],
+            "published_at": "2026-12-22T08:51:20+00:00",
+            "collected_at": "2026-12-22T13:16:34.094377+00:00"
+        },
+        {
+            "id": "cf28ede1285ceec35f55b612e99b652ecc28ee42c86f69df011c1face258d88f",
+            "title": "Jolla smartPad runs Android apps on Sailfish OS and has an optional e-ink back",
+            "description": "The 8.4-inch tablet costs €649 to pre-order in Europe, and adding the e-ink screen brings the total to €948.",
+            "url": "https://www.androidauthority.com/jolla-smartpad-e-ink-tablet-3749084/",
+            "source": "Android Authority",
+            "category": "mobile",
+            "tags": [
+                "android",
+                "smartphone"
+            ],
+            "published_at": "2026-12-22T08:33:35+00:00",
+            "collected_at": "2026-12-22T13:16:42.432392+00:00"
+        },
+        {
+            "id": "c5ef8855f9ce2a95ea99607ccefe8152a66fa3f439631d55b1e3f55274768c3c",
+            "title": "Exynos Modem 2700 revealed, and it could bring big satellite upgrades for some Galaxy S27 phones",
+            "description": "Expect 5G and LTE over satellite, as well as a smaller design that opens the door to larger batteries.",
+            "url": "https://www.androidauthority.com/samsung-exynos-modem-2700-3749078/",
+            "source": "Android Authority",
+            "category": "mobile",
+            "tags": [
+                "5g",
+                "android",
+                "smartphone"
+            ],
+            "published_at": "2026-12-22T08:31:10+00:00",
+            "collected_at": "2026-12-22T13:16:42.432433+00:00"
+        },
+        {
+            "id": "2a7992f8a0f4c2cc582a34dd5b283200505cdf4f5154c02fdf4fd62343ee6460",
+            "title": "Novogratz’s Galaxy Must Pay Bitgo $100M Over Dead $1.2B Crypto Deal",
+            "description": "A Delaware judge has ordered Mike Novogratz's Galaxy Digital to pay Bitgo $100 million plus interest for walking away from what was once crypto's biggest merger. Key TakeawaysChancellor Kathaleen McCormick ruled that Galaxy Digital breached its $1.2 billion deal with Bitgo.The $100 million award equals almost a third of the $323 million profit Galaxy posted […]",
+            "url": "https://news.bitcoin.com/featured/galaxy-digital-bitgo-100-million-ruling-failed-merger/",
+            "source": "Bitcoin.com News",
+            "category": "blockchain_web3",
+            "tags": [
+                "bitcoin",
+                "blockchain",
+                "crypto",
+                "git"
+            ],
+            "published_at": "2026-12-22T08:30:00+00:00",
+            "collected_at": "2026-12-22T13:16:50.144165+00:00"
+        },
+        {
+            "id": "ce07b3f413e43cd12db4f618f8da14e55838c2c685c053677910e64087e7efca",
+            "title": "Morphe brings Gemini voice commands to YouTube Music on Android Auto",
+            "description": "It supports commands to play music by artist, song name, playlists, and more.",
+            "url": "https://www.androidauthority.com/morphe-patch-gemini-voice-commands-youtube-music-android-auto-3749067/",
+            "source": "Android Authority",
+            "category": "mobile",
+            "tags": [
+                "android",
+                "gemini",
+                "smartphone"
+            ],
+            "published_at": "2026-12-22T08:25:58+00:00",
+            "collected_at": "2026-12-22T13:16:42.432469+00:00"
+        },
+        {
+            "id": "b55fd3939fb357f52e93fbbc69090e392a00c78c94af63a7db06fa614ab89e81",
+            "title": "U.S. seizes 48 domains tied to crypto-linked Ponzi scheme PO Wealth Sharing, Vantapeak",
+            "description": "",
+            "url": "https://www.coindesk.com/policy/2026/12/22/u-s-seizes-48-domains-tied-to-crypto-linked-ponzi-scheme-po-wealth-sharing-vantapeak",
+            "source": "CoinDesk",
+            "category": "blockchain_web3",
+            "tags": [
+                "bitcoin",
+                "blockchain",
+                "crypto"
+            ],
+            "published_at": "2026-12-22T08:10:47+00:00",
+            "collected_at": "2026-12-22T13:16:49.931463+00:00"
+        },
+        {
+            "id": "278bc9a12e0018fa205555f6ad8825a03feaecf7259ad9bdc3e48df05ca11360",
+            "title": "In This Challenge, We All Win",
+            "description": "We are at an inflection point of extraordinary technological possibility and peril— exactly what EFF was purpose-built to tackle. All we need is you on our side. Donate TODAY Join THE MOVEMENT FOR PRIVACY & FREE EXPRESSION Donate to EFF by December 31 and you’ll help unlock Year-End Challenge grants from EFF’s Board of Directors. As the number of members grows, EFF gets a series of challenge grants that grow larger after each milestone. Your participation brings us closer to the final goal of 4,000 year-end supporters and a potential grant of $20,000! Stand up and be counted when you join EFF. Supporters like you allow EFF to intervene with singular expertise and deliver major wins where they matter most for your privacy and free expression. This year alone, the EFF team: Filed lawsuits and backed communities across the country to turn concerns about Flock surveillance into organized political power Asked the Ninth Circuit to rule that reverse location warrants are unconstitutional. Secured a major privacy victory by holding the government to account for illegal data sharing with DOGE . Protected the right to speak, report, and record, whether you're a journalist writing truthfully about a surveillance tech CEO or a bystander filming immigration agents . EFF members refuse to stand idle while governments and companies try to dictate our future. And now, EFF is putting you in control of how you interact with AI with our new AI summary-blocking tool Just the Links , a Surveillance Self-Defense guide on protecting your privacy and security when using AI tools , pushing for laws against AI-based surveillance pricing , and much more. It’s all possible thanks to supporters like you. EFF’s Senior Translations Manager Carlos Wertheman shows off his Privacy Badger Crewneck with a friend in Peru. Have you seen the new member shirts and swag? Spark curiosity about privacy and free expression when you get yours. Not only do members keep EFF's lights on, they are some of the world’s best advocates for digital rights. Every person makes a difference in the online rights movement, and every person counts in EFF's Year-End Challenge. Donate ANY amount by December 31 to unlock our Boss-level grant of $20,000 at 4,000 supporters! Join EFF Unlock the Future of Digital Rights",
+            "url": "https://www.eff.org/deeplinks/2026/12/challenge-we-all-win",
+            "source": "Electronic Frontier Foundation",
+            "category": "cloud",
+            "tags": [
+                "aws",
+                "git",
+                "internet",
+                "ios",
+                "liberte",
+                "privacy"
+            ],
+            "published_at": "2026-12-22T08:06:07+00:00",
+            "collected_at": "2026-12-22T13:16:50.336331+00:00"
+        },
+        {
+            "id": "fc178e590c9efb7e94345b78a33ed57e3f7fe37833b26fd6c0cdaec0e1d4dee5",
+            "title": "Korea's Bitmax rode the bitcoin buying boom. Now its stock jumps 30% as it plans to sell all BTC",
+            "description": "",
+            "url": "https://www.coindesk.com/markets/2026/12/22/korea-s-bitmax-rode-the-bitcoin-buying-boom-now-its-stock-jumps-30-as-it-plans-to-sell-all-btc",
+            "source": "CoinDesk",
+            "category": "blockchain_web3",
+            "tags": [
+                "bitcoin",
+                "blockchain",
+                "crypto"
+            ],
+            "published_at": "2026-12-22T07:55:26+00:00",
+            "collected_at": "2026-12-22T13:16:49.931494+00:00"
+        },
+        {
+            "id": "361f51dd560c5dcb044e01fd722887a33d7ff541ea5c0f39e50888f2bffa3044",
+            "title": "ASML Statement on Match Act",
+            "description": "Comments",
+            "url": "https://investor.asml.com/news-releases/news-release-details/asml-statement-match-act",
+            "source": "Hacker News",
+            "category": "developpement",
+            "tags": [
+                "open-source",
+                "programmation",
+                "startup"
+            ],
+            "published_at": "2026-12-22T07:36:41+00:00",
+            "collected_at": "2026-12-22T13:16:36.253362+00:00"
+        },
+        {
+            "id": "d883ed7472ca991e487aae562a02a0af93eeaad79b77a249c3d07c09a903ad2b",
+            "title": "I'm canceling my Anthropic Max subscription",
+            "description": "Comments",
+            "url": "https://news.ycombinator.com/item?id=51002983",
+            "source": "Hacker News",
+            "category": "developpement",
+            "tags": [
+                "anthropic",
+                "open-source",
+                "programmation",
+                "startup"
+            ],
+            "published_at": "2026-12-22T07:34:38+00:00",
+            "collected_at": "2026-12-22T13:16:36.252836+00:00"
+        },
+        {
+            "id": "a078b3a940a790a76fc14fce8cb4a1ce30da2d33988f4ff372a4ed4ce2db8a32",
+            "title": "Samsung brings Galaxy Watch 9 features to the Galaxy Watch 6 with stable One UI 9 Watch",
+            "description": "A Christmas treat for owners of Samsung's three-year-old watches.",
+            "url": "https://www.androidauthority.com/galaxy-watch-6-one-ui-9-watch-wear-os-7-stable-update-3749028/",
+            "source": "Android Authority",
+            "category": "mobile",
+            "tags": [
+                "android",
+                "smartphone"
+            ],
+            "published_at": "2026-12-22T07:33:33+00:00",
+            "collected_at": "2026-12-22T13:16:42.432504+00:00"
+        },
+        {
+            "id": "01f3694520c7c083ba344e260e324eca0ad82dcc7797c332256885619a5cfa0c",
+            "title": "U.S. Unseals ShinyHunters Indictment Over Alleged Hacks of More Than 60 Companies",
+            "description": "The U.S. Department of Justice (DoJ) on Monday unsealed an indictment revealing the identities of two members of the notorious ShinyHunters hacking and extortion group. The indictment, originally returned in December 2025, has charged Adel Zohair El Mainy (aka Yuro and YuroSH), 23, of Bolbec, France, and Rafael Lenoir (aka Hollow, Clown Piece, and Trihash), 27, of Valdalliere, France, with two",
+            "url": "https://thehackernews.com/2026/12/us-unseals-shinyhunters-indictment-over.html",
+            "source": "The Hacker News",
+            "category": "cybersecurite",
+            "tags": [
+                "cybersecurite",
+                "hacking",
+                "vulnerabilites"
+            ],
+            "published_at": "2026-12-22T07:33:08+00:00",
+            "collected_at": "2026-12-22T13:16:34.094459+00:00"
+        },
+        {
+            "id": "aea970fb6594ecd43c11e4a8bbf2e079ab9d011885972849c0ffcf1262f575c2",
+            "title": "Zotero 11",
+            "description": "Comments",
+            "url": "https://www.zotero.org/blog/zotero-11/",
+            "source": "Hacker News",
+            "category": "developpement",
+            "tags": [
+                "open-source",
+                "programmation",
+                "startup"
+            ],
+            "published_at": "2026-12-22T07:32:58+00:00",
+            "collected_at": "2026-12-22T13:16:36.253337+00:00"
+        },
+        {
+            "id": "db141f67376e4b2e36f9cd1f87c26d0d0ce5c12160595a2f9cc80ffe44843891",
+            "title": "New leak says HONOR could soon follow Apple, Google, HMD with MagSafe-style wireless charging",
+            "description": "Want a new Android phone with MagSafe-style wireless charging that isn't a Pixel? A leaker claims HONOR could step up.",
+            "url": "https://www.androidauthority.com/honor-flagship-phone-magnets-qi-2-3749022/",
+            "source": "Android Authority",
+            "category": "mobile",
+            "tags": [
+                "android",
+                "smartphone"
+            ],
+            "published_at": "2026-12-22T07:21:47+00:00",
+            "collected_at": "2026-12-22T13:16:42.432560+00:00"
+        },
+        {
+            "id": "7b8f6bed15377215c3c75756683162c8373e27a4a0db9ff3220532a5dbf70524",
+            "title": "Ask HN: Where did you move to from Claude Code",
+            "description": "Comments",
+            "url": "https://news.ycombinator.com/item?id=51002896",
+            "source": "Hacker News",
+            "category": "developpement",
+            "tags": [
+                "anthropic",
+                "open-source",
+                "programmation",
+                "startup"
+            ],
+            "published_at": "2026-12-22T07:21:28+00:00",
+            "collected_at": "2026-12-22T13:16:36.252808+00:00"
+        },
+        {
+            "id": "f1d458d322948abba9cb6bf523a100672fd73a06b4c2723bbd89c7a607e30d76",
+            "title": "Apple Resolves iOS Zero-Day Linked to Highly Targeted Attack",
+            "description": "OpenAI’s new GPT-6.2 Cyber model assisted the investigation into CVE-2026-145459, a flaw that can lead to arbitrary code execution. The post Apple Resolves iOS Zero-Day Linked to Highly Targeted Attack appeared first on SecurityWeek .",
+            "url": "https://www.securityweek.com/apple-resolves-ios-zero-day-linked-to-highly-targeted-attack/",
+            "source": "SecurityWeek",
+            "category": "cybersecurite",
+            "tags": [
+                "cve",
+                "cybersecurite",
+                "ios",
+                "openai",
+                "security",
+                "vulnerabilites",
+                "zero_day"
+            ],
+            "published_at": "2026-12-22T07:06:58+00:00",
+            "collected_at": "2026-12-22T13:16:34.634484+00:00"
+        },
+        {
+            "id": "a08ec29bd2608a9050b3af54ebf71982ef8985e080cbdbaf15bd66d715f535e4",
+            "title": "Google is bringing phone passkey sign-ins to cars with Google built-in",
+            "description": "One less place where you need to type your password manually.",
+            "url": "https://www.androidauthority.com/phone-passkey-sign-in-cars-google-built-in-3749019/",
+            "source": "Android Authority",
+            "category": "mobile",
+            "tags": [
+                "android",
+                "smartphone"
+            ],
+            "published_at": "2026-12-22T06:44:22+00:00",
+            "collected_at": "2026-12-22T13:16:42.432596+00:00"
+        },
+        {
+            "id": "9f51ad973e8d8ed36aaad788067f006de5cd337db217451bc209a30ee9947eed",
+            "title": "Metacritic Reveals \"The Worst Video Games Of 2026\"",
+            "description": "Did you play any of these games? It's that time of year when everyone announces their favourite games, and as usual, the review aggregate website Metacritic is back at it with another \"worst games\" list. \"The worst video games of 2026\" covers the lowest-scoring games released between 1st January 2026 and 31st December 2026 . A Metascore requries at least four reviews from professional critics and any titles with \"fewer than 4 reviews are excluded\". Obviously some games have more reviews than others. Read the full article on nintendolife.com",
+            "url": "https://www.nintendolife.com/news/2026/12/metacritic-reveals-the-worst-video-games-of-2026",
+            "source": "Nintendo Life",
+            "category": "gaming",
+            "tags": [
+                "gaming",
+                "nintendo"
+            ],
+            "published_at": "2026-12-22T06:30:00+00:00",
+            "collected_at": "2026-12-22T13:16:48.392411+00:00"
+        },
+        {
+            "id": "0f3cd0b58cd50222368d18fa80c8200798606f4bc83747a41265ce8741333e46",
+            "title": "XRP Bulls Need a Christmas Miracle as 99.6% of Bets Sit Underwater",
+            "description": "XRP price sits near $0.75 as options on 63 million XRP expire on Christmas Day. Deribit data shows 99.6% of the bullish calls are underwater.",
+            "url": "https://news.bitcoin.com/market-updates/xrp-price-47m-christmas-options-expiry-max-pain/",
+            "source": "Bitcoin.com News",
+            "category": "blockchain_web3",
+            "tags": [
+                "bitcoin",
+                "blockchain",
+                "crypto"
+            ],
+            "published_at": "2026-12-22T06:30:00+00:00",
+            "collected_at": "2026-12-22T13:16:50.144218+00:00"
+        },
+        {
+            "id": "a3e5445ed79da0800782604f01d86bce8cd8d8dcbc1268168bc17f286fa81621",
+            "title": "Speculation isn't dying, it's relocating, crypto execs tell Coinbase CEO Armstrong",
+            "description": "",
+            "url": "https://www.coindesk.com/markets/2026/12/22/speculation-is-part-of-markets-and-is-maturing-not-dying-crypto-execs-tell-coinbase-s-brian-armstrong",
+            "source": "CoinDesk",
+            "category": "blockchain_web3",
+            "tags": [
+                "bitcoin",
+                "blockchain",
+                "crypto"
+            ],
+            "published_at": "2026-12-22T06:27:57+00:00",
+            "collected_at": "2026-12-22T13:16:49.931525+00:00"
+        },
+        {
+            "id": "78eead505640eb151fb7e94c7b62b0f440f9ae7ec832535166d2a5dd28f95829",
+            "title": "Your Meta Muse AI agent can now make plans with your friends’ AI agents",
+            "description": "The holiday planning committee just got an AI upgrade.",
+            "url": "https://www.androidauthority.com/meta-muse-network-3748978/",
+            "source": "Android Authority",
+            "category": "mobile",
+            "tags": [
+                "android",
+                "smartphone"
+            ],
+            "published_at": "2026-12-22T06:15:52+00:00",
+            "collected_at": "2026-12-22T13:16:42.432636+00:00"
+        },
+        {
+            "id": "c29f4b23a5aef2642461a5f57f6db9a560558273d93925681a2cc61ef10d57ea",
+            "title": "Claude won't finish an XSS audit on my own website without “Defense Access”",
+            "description": "Comments",
+            "url": "https://www.comentr.com/aiml/01MAE52ZVHW781P059B8JC3B27",
+            "source": "Hacker News",
+            "category": "developpement",
+            "tags": [
+                "anthropic",
+                "open-source",
+                "programmation",
+                "startup"
+            ],
+            "published_at": "2026-12-22T06:05:14+00:00",
+            "collected_at": "2026-12-22T13:16:36.252624+00:00"
+        },
+        {
+            "id": "b39653c7e96cc92a51ecf7983440579884f1bec6fd86be640252a10f786c32ca",
+            "title": "Spotify’s upcoming Actions feature could automatically keep your playlists fresh with custom rules",
+            "description": "You'll be able to schedule recurring changes using natural-language prompts.",
+            "url": "https://www.androidauthority.com/spotify-actions-playlist-automation-3748991/",
+            "source": "Android Authority",
+            "category": "mobile",
+            "tags": [
+                "android",
+                "smartphone"
+            ],
+            "published_at": "2026-12-22T06:00:42+00:00",
+            "collected_at": "2026-12-22T13:16:42.432679+00:00"
+        },
+        {
+            "id": "7548b5b02b954d415efd7db2f186ee6bc40d1ba9e7ced44ffaf2e7cd75e572c0",
+            "title": "A simple shot shows promise to reverse osteoarthritis within weeks",
+            "description": "Comments",
+            "url": "https://www.colorado.edu/today/2026/04/06/simple-shot-shows-promise-reverse-osteoarthritis-within-weeks",
+            "source": "Hacker News",
+            "category": "developpement",
+            "tags": [
+                "open-source",
+                "programmation",
+                "startup"
+            ],
+            "published_at": "2026-12-22T05:48:35+00:00",
+            "collected_at": "2026-12-22T13:16:36.252996+00:00"
+        },
+        {
+            "id": "2635468d832b1f95f478a62f21f0411ecf2978c0a76823e7002df8c41384c40b",
+            "title": "Anthropic’s new Claude Opus 5.6 and Sonnet 5.6 are smarter but cost the same",
+            "description": "Santa Claude is also offering more usage for the holidays!",
+            "url": "https://www.androidauthority.com/claude-opus-5-6-sonnet-5-6-released-3748981/",
+            "source": "Android Authority",
+            "category": "mobile",
+            "tags": [
+                "android",
+                "anthropic",
+                "smartphone"
+            ],
+            "published_at": "2026-12-22T05:45:59+00:00",
+            "collected_at": "2026-12-22T13:16:42.432717+00:00"
+        },
+        {
+            "id": "5a9ec0f9dd2e8314fff05783e5641f40402399b3508f03a8bc279c32a1b0b8c3",
+            "title": "The Joy of Missing Out",
+            "description": "Comments",
+            "url": "https://luminousmen.com/post/the-joy-of-missing-out/",
+            "source": "Lobsters",
+            "category": "developpement",
+            "tags": [
+                "developpement",
+                "open-source",
+                "programmation"
+            ],
+            "published_at": "2026-12-22T05:42:17+00:00",
+            "collected_at": "2026-12-22T13:16:36.417138+00:00"
+        },
+        {
+            "id": "bc43445451f35d07d7a1cdc208e1df1402d8e992db76ad4c0a98221bec63d334",
+            "title": "Can physics fix your LLM's hallucinations?",
+            "description": "Ryan chats with Kristopher Fuhr, Chief Operating Officer at HeyDonto, and Dr. Reza Nehzati, founder/Chief Science Officer/CTO of HeyDonto, about applying Data Field Theory (DFT) to create a physics-based learning state for AI models.",
+            "url": "https://stackoverflow.blog/2026/12/22/can-physics-fix-your-llm-s-hallucinations/",
+            "source": "Stack Overflow Blog",
+            "category": "intelligence_artificielle",
+            "tags": [
+                "developpement",
+                "llm",
+                "programmation",
+                "stackoverflow"
+            ],
+            "published_at": "2026-12-22T05:40:00+00:00",
+            "collected_at": "2026-12-22T13:16:35.776596+00:00"
+        },
+        {
+            "id": "beb2493020b44b1c4afb603e833be7186ad707a0901709157388acbb45592a01",
+            "title": "Despite Rate Hikes and 27% Recession Risk, Here’s Why Devere’s CEO Is Bullish on 2027",
+            "description": "The Devere Group CEO expects profit growth to broaden beyond big tech in 2027. He sees room for stock gains after valuations fell, while higher yields offer investors more income from high-quality bonds.",
+            "url": "https://news.bitcoin.com/featured/despite-rate-hikes-and-27-recession-risk-heres-why-deveres-ceo-is-bullish-on-2027/",
+            "source": "Bitcoin.com News",
+            "category": "blockchain_web3",
+            "tags": [
+                "bitcoin",
+                "blockchain",
+                "crypto"
+            ],
+            "published_at": "2026-12-22T05:30:00+00:00",
+            "collected_at": "2026-12-22T13:16:50.144279+00:00"
+        },
+        {
+            "id": "3c988b331dadd5494832b8c47003d242612aa838c6f52bc9c5f05c586ca6b0cc",
+            "title": "Early Ethereum buyer turns $31,600 into $155 million, moves ETH after six years",
+            "description": "",
+            "url": "https://www.coindesk.com/markets/2026/12/22/early-ethereum-buyer-turns-usd31-600-into-usd155-million-moves-eth-after-six-years",
+            "source": "CoinDesk",
+            "category": "blockchain_web3",
+            "tags": [
+                "bitcoin",
+                "blockchain",
+                "crypto",
+                "ethereum"
+            ],
+            "published_at": "2026-12-22T05:28:05+00:00",
+            "collected_at": "2026-12-22T13:16:49.931576+00:00"
+        },
         {
             "id": "5889550fc4c4b7d6c91f278e1a3473755ffc37eb71945253a96ef8992526056e",
             "title": "Airdrop records that survive tax season: what to log, plus a small ROI script",
@@ -349,6 +1772,21 @@
             "collected_at": "2026-12-22T05:24:44.793886+00:00"
         },
         {
+            "id": "97c24acb71cf76f653f54506a290d045b07d4dac3df67082fc6811a57628b096",
+            "title": "Is SpaceX's Starship finally \"operational\"? Yes, with a few caveats.",
+            "description": "\"This vehicle, it’s operational, and it’s time to really start to scale.\"",
+            "url": "https://arstechnica.com/space/2026/12/is-spacexs-starship-finally-operational-yes-with-a-few-caveats/",
+            "source": "Ars Technica",
+            "category": "technologie",
+            "tags": [
+                "informatique",
+                "innovation",
+                "technologie"
+            ],
+            "published_at": "2026-12-22T03:49:39+00:00",
+            "collected_at": "2026-12-22T13:16:35.386786+00:00"
+        },
+        {
             "id": "f89f85bb9b2da748664bc4d119384c5d4c4374210d2c5fdb1f5b13cb003d72dc",
             "title": "Show HN: Pi, Claude Code and OpenCode plugin that switches when you hit refusals",
             "description": "Comments",
@@ -423,6 +1861,21 @@
             ],
             "published_at": "2026-12-22T02:51:18+00:00",
             "collected_at": "2026-12-22T05:24:44.793907+00:00"
+        },
+        {
+            "id": "8b37492d85375ae20d182476f85df94b9acbd65a90301cbe4b31a6ea56abb239",
+            "title": "A map of almost 40k places in the US that have been renamed",
+            "description": "Comments",
+            "url": "https://www.beautifulpublicdata.com/places-renamed/",
+            "source": "Hacker News",
+            "category": "developpement",
+            "tags": [
+                "open-source",
+                "programmation",
+                "startup"
+            ],
+            "published_at": "2026-12-22T02:39:45+00:00",
+            "collected_at": "2026-12-22T13:16:36.253287+00:00"
         },
         {
             "id": "1275d9a358d9f7db2ddaed1bd6b2241c6f5b4944d216063c4f5b71bfe1ad5237",
@@ -594,6 +2047,20 @@
             ],
             "published_at": "2026-12-22T01:30:00+00:00",
             "collected_at": "2026-12-22T05:24:56.360041+00:00"
+        },
+        {
+            "id": "733b6e651b13e5ef52db32ae6de5303d7aef080edfa74cc20efa0f7a6884e6cc",
+            "title": "Avatar Legends: The Fighting Game Gets Switch 2 Crossplay, New DLC Character And Much More In Patch 5.0",
+            "description": "Tagah is free to download until 27th December. Following a performance update on the Switch 2 last month, Avatar Legends: The Fighting Game has now lifted the lid on Patch 5.0 . This will include the arrival of the character Tagah, who breaks free after 5,000 years. He will be \"free to download and keep\" between the 21st - 27th December 2026 , and comes with alternate colours and a new HUD. After this you'll have to purchase the character. Read the full article on nintendolife.com",
+            "url": "https://www.nintendolife.com/news/2026/12/avatar-legends-the-fighting-game-gets-switch-2-crossplay-new-dlc-character-and-much-more-in-patch-5-0",
+            "source": "Nintendo Life",
+            "category": "gaming",
+            "tags": [
+                "gaming",
+                "nintendo"
+            ],
+            "published_at": "2026-12-22T01:30:00+00:00",
+            "collected_at": "2026-12-22T13:16:48.392648+00:00"
         },
         {
             "id": "074eef51663db64cf2d50d55231c84e49f2eb8589ab099efddb3e2ec974f92d2",
@@ -3632,6 +5099,24 @@
             "collected_at": "2026-12-21T23:57:20.981137+00:00"
         },
         {
+            "id": "aac28601f5be19b9897b9fb92a49f2c021a8fa5ac5293b5575188ca5578a5fd1",
+            "title": "GPT-Ada joins 6.3 Astra in Microsoft Foundry: Frontier intelligence for the world’s hardest problems, from the cloud customers trust",
+            "description": "OpenAI's GPT-Ada arrives in Microsoft Foundry in private preview for a select group of customers. The post GPT-Ada joins 6.3 Astra in Microsoft Foundry: Frontier intelligence for the world’s hardest problems, from the cloud customers trust appeared first on Microsoft Azure Blog .",
+            "url": "https://azure.microsoft.com/en-us/blog/gpt-ada-joins-6-3-astra-in-microsoft-foundry-frontier-intelligence-for-the-worlds-hardest-problems-from-the-cloud-customers-trust/",
+            "source": "Microsoft Azure",
+            "category": "cloud",
+            "tags": [
+                "azure",
+                "cloud",
+                "intel",
+                "microsoft",
+                "openai",
+                "rust"
+            ],
+            "published_at": "2026-12-21T14:00:00+00:00",
+            "collected_at": "2026-12-22T13:16:39.314945+00:00"
+        },
+        {
             "id": "0598a30046caccbf557d25902785de4c6c18ca1332899bb66015b82f63307271",
             "title": "Bitcoin developers propose new ways to protect BTC without retiring existing security",
             "description": "",
@@ -4366,6 +5851,21 @@
             "collected_at": "2026-12-21T13:55:28.861712+00:00"
         },
         {
+            "id": "6983a4e34b0a0842146a94d2b803df988881e318ab6b7cce7c0da04a657e0f7c",
+            "title": "I'm in Love with the Logo",
+            "description": "Comments",
+            "url": "https://hitogata.neocities.org/Logo",
+            "source": "Hacker News",
+            "category": "developpement",
+            "tags": [
+                "open-source",
+                "programmation",
+                "startup"
+            ],
+            "published_at": "2026-12-21T12:00:13+00:00",
+            "collected_at": "2026-12-22T13:16:36.253080+00:00"
+        },
+        {
             "id": "5e7285b024ab2c9467b8cdecbcfafc4f251c7c5262cf73cf41e3b8e94800aeba",
             "title": "Fluid-Sinapis: Intelligent cloud native cache management",
             "description": "Fluid is a cloud-native, distributed elastic cache acceleration framework. It caches data from remote storage into the local Kubernetes cluster and provides unified orchestration and management of cache resources, improving applications’ data access performance. As Fluid...",
@@ -4720,6 +6220,21 @@
             ],
             "published_at": "2026-12-21T10:33:52+00:00",
             "collected_at": "2026-12-21T13:55:30.753446+00:00"
+        },
+        {
+            "id": "ff7dbcf416a19d2806954ea82642f8a473334e69863aa3d2656d264b8ba277b8",
+            "title": "Simulated Violin",
+            "description": "Comments",
+            "url": "https://www.virtu.is/p/simulated-violin",
+            "source": "Hacker News",
+            "category": "developpement",
+            "tags": [
+                "open-source",
+                "programmation",
+                "startup"
+            ],
+            "published_at": "2026-12-21T10:33:00+00:00",
+            "collected_at": "2026-12-22T13:16:36.252942+00:00"
         },
         {
             "id": "49e46d260a3bc067923083480d39a7e841277c1c3877eacf1fe0566962a71c70",
@@ -8472,6 +9987,21 @@
             ],
             "published_at": "2026-12-19T21:14:39+00:00",
             "collected_at": "2026-12-20T03:01:12.078938+00:00"
+        },
+        {
+            "id": "f7f7474d6c57f2257a684a98979c34e6bd083bf55ff3719d5e0384556fa71eb4",
+            "title": "The Sword Polisher Who Chooses Not to Finish",
+            "description": "Comments",
+            "url": "https://masters.bespoke-discovery.com/interviews/the-sword-polisher-who-chooses-not-to-finish",
+            "source": "Hacker News",
+            "category": "developpement",
+            "tags": [
+                "open-source",
+                "programmation",
+                "startup"
+            ],
+            "published_at": "2026-12-19T20:58:31+00:00",
+            "collected_at": "2026-12-22T13:16:36.253158+00:00"
         },
         {
             "id": "7e9c4f897f00bbc8116b4dde257cf93347b823875b9f0304f99d55b035b2d232",
@@ -633720,6 +635250,81 @@
             ],
             "published_at": null,
             "collected_at": "2026-12-22T05:24:43.093646+00:00"
+        },
+        {
+            "id": "b2cc23a48d7bd792f219dbc9280b740a17d3e7d928f8b1ef4458572c5a75f541",
+            "title": "Xbox is down, stopping users from signing in and playing games",
+            "description": "Xbox Live is currently experiencing a \"major\" outage that's leaving players unable to sign into their accounts and play games. The issue was first reported at around 5:30AM ET according to the Xbox support page, with reports on Downdetector suggesting the issue is impacting users globally. According to Xbox's most recent update, engineers are currently […]",
+            "url": "https://www.theverge.com/games/1060896/xbox-live-down-outage-sign-in-issues",
+            "source": "The Verge",
+            "category": "technologie",
+            "tags": [
+                "gadgets",
+                "internet",
+                "technologie"
+            ],
+            "published_at": null,
+            "collected_at": "2026-12-22T13:16:35.535506+00:00"
+        },
+        {
+            "id": "49736c2e384e4d65c6ba7f3b1a7e4952f025905dd0294435bda442297457ee13",
+            "title": "The Arc browser is dead. It’s also everywhere",
+            "description": "There are two important things to understand about Arc, the web browser that is officially going out of service this week after more than five years in development. First, it was a beloved browser with a dedicated group of fans who cared deeply about the product and the folks at The Browser Company who made […]",
+            "url": "https://www.theverge.com/tech/1060746/arc-browser-shutdown-alternatives-legacy",
+            "source": "The Verge",
+            "category": "web",
+            "tags": [
+                "gadgets",
+                "internet",
+                "technologie"
+            ],
+            "published_at": null,
+            "collected_at": "2026-12-22T13:16:35.535596+00:00"
+        },
+        {
+            "id": "2857d9c06c04854bcce61ef23b3616cc4e8931238b378e32ecfff1963925dd91",
+            "title": "The danger in Surprise",
+            "description": "Cali Overs was on a school bus when she learned a detention center was coming to town. Overs, then a senior at Dysart High School, and her classmates in Surprise, Arizona, were on their way to a statewide student council conference in late January when the news broke. The Department of Homeland Security was planning […]",
+            "url": "https://www.theverge.com/policy/1060194/surprise-arizona-ice-detention-center-warehouse",
+            "source": "The Verge",
+            "category": "technologie",
+            "tags": [
+                "gadgets",
+                "internet",
+                "technologie"
+            ],
+            "published_at": null,
+            "collected_at": "2026-12-22T13:16:35.535661+00:00"
+        },
+        {
+            "id": "09c1fcf9a84d5331ee818e6aebc86f463654287f2d2d91ffb82aa06d7d517947",
+            "title": "The smart home in 2026 was all talk",
+            "description": "Most mornings, when I say \"Alexa, make me a coffee grande,\" my smart Bosch espresso machine brews the Americano-style beverage without a problem. But once in a while, Alexa responds, \"I'd love to, but I'm fresh out of arms and a coffee maker,\" or shows me an AI-generated image of a coffee grinder. That's the […]",
+            "url": "https://www.theverge.com/tech/1059427/the-smart-home-in-2026-was-all-talk",
+            "source": "The Verge",
+            "category": "technologie",
+            "tags": [
+                "gadgets",
+                "internet",
+                "technologie"
+            ],
+            "published_at": null,
+            "collected_at": "2026-12-22T13:16:35.535723+00:00"
+        },
+        {
+            "id": "cc1108cc3182595c338533458e30ce70766186958a2399ccd42eec0c7b3a87aa",
+            "title": "Meta Muses can now talk to each other",
+            "description": "Meta has given its Muse agents the ability to communicate and collaborate with each other on shared goals. The newly announced Muse Network lets your personal Muse connect with Muses owned by family, friends, and colleagues, allowing the agents to coordinate in the background and exchange information so both parties are on the same page […]",
+            "url": "https://www.theverge.com/tech/1060822/meta-muse-agent-network-shared-spaces",
+            "source": "The Verge",
+            "category": "technologie",
+            "tags": [
+                "gadgets",
+                "internet",
+                "technologie"
+            ],
+            "published_at": null,
+            "collected_at": "2026-12-22T13:16:35.535785+00:00"
         }
     ]
 }
