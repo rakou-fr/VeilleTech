@@ -1,7 +1,1069 @@
 {
-    "updated_at": "2026-12-24T04:22:24.467731+00:00",
-    "count": 41483,
+    "updated_at": "2026-12-24T13:00:55.491703+00:00",
+    "count": 41564,
     "articles": [
+        {
+            "id": "a782638e8432e393d97c3e131ffa02f30dfefe64113504ce24df3608738bfd1e",
+            "title": "Route Optimization Software: Solving the Vehicle Routing Problem With Time Windows Using OR-Tools",
+            "description": "A dispatcher gets a list of stops. Each stop has a window such as \"between 10:00 and 12:00\", every van starts and ends at the depot, and drivers lose time at each stop. The question is simple to state: which van visits which stops, and in what order, so every window is respected and total driving time stays low? That is the Vehicle Routing Problem With Time Windows (VRPTW). It is a hard combinatorial problem, so route optimization software does not enumerate every plan. It uses a constraint solver with search heuristics. Google OR-Tools ships one for Python, and this post builds a working model step by step. What Does the VRPTW Model Need? Four inputs define the problem: A travel time matrix between every pair of locations (depot included). A time window (earliest, latest arrival) for each customer. A service time spent at each stop. The number of vehicles and the depot index. In production the matrix usually comes from a routing engine or map API. Here it is hard coded so the example runs on its own. Times are minutes after the shift starts. How Do You Build the Model in OR-Tools? Install the library with pip install ortools , then save this as vrptw.py . I ran it and it finds a feasible plan for both vans. from ortools . constraint_solver import pywrapcp , routing_enums_pb2 def create_data ( ) : data = { } # Travel times in minutes between depot (0) and 8 customers data [ \"time_matrix\" ] = [ [ 0 , 6 , 9 , 8 , 7 , 3 , 6 , 2 , 3 ] , [ 6 , 0 , 8 , 3 , 2 , 6 , 8 , 4 , 8 ] , [ 9 , 8 , 0 , 11 , 10 , 6 , 3 , 9 , 5 ] , [ 8 , 3 , 11 , 0 , 1 , 7 , 10 , 6 , 10 ] , [ 7 , 2 , 10 , 1 , 0 , 6 , 9 , 4 , 9 ] , [ 3 , 6 , 6 , 7 , 6 , 0 , 2 , 3 , 4 ] , [ 6 , 8 , 3 , 10 , 9 , 2 , 0 , 6 , 3 ] , [ 2 , 4 , 9 , 6 , 4 , 3 , 6 , 0 , 5 ] , [ 3 , 8 , 5 , 10 , 9 , 4 , 3 , 5 , 0 ] , ] # Delivery windows in minutes after 08:00 (earliest, latest) data [ \"time_windows\" ] = [ ( 0 , 120 ) , # depot ( 10 , 30 ) , ( 10 , 35 ) , ( 16 , 40 ) , ( 10 , 30 ) , ( 0 , 20 ) , ( 5 , 25 ) , ( 0 , 15 ) , ( 5 , 25 ) , ] data [ \"service_time\" ] = 2 data [ \"num_vehicles\" ] = 2 data [ \"depot\" ] = 0 return data def main ( ) : data = create_data ( ) n = len ( data [ \"time_matrix\" ] ) manager = pywrapcp . RoutingIndexManager ( n , data [ \"num_vehicles\" ] , data [ \"depot\" ] ) routing = pywrapcp . RoutingModel ( manager ) def time_callback ( from_index , to_index ) : i = manager . IndexToNode ( from_index ) j = manager . IndexToNode ( to_index ) service = data [ \"service_time\" ] if i != data [ \"depot\" ] else 0 return data [ \"time_matrix\" ] [ i ] [ j ] + service transit = routing . RegisterTransitCallback ( time_callback ) routing . SetArcCostEvaluatorOfAllVehicles ( transit ) routing . AddDimension ( transit , 30 , 120 , False , \"Time\" ) # slack, horizon time_dim = routing . GetDimensionOrDie ( \"Time\" ) for node , ( start , end ) in enumerate ( data [ \"time_windows\" ] ) : if node == data [ \"depot\" ] : continue index = manager . NodeToIndex ( node ) time_dim . CumulVar ( index ) . SetRange ( start , end ) for v in range ( data [ \"num_vehicles\" ] ) : start = routing . Start ( v ) time_dim . CumulVar ( start ) . SetRange ( * data [ \"time_windows\" ] [ data [ \"depot\" ] ] ) routing . AddVariableMinimizedByFinalizer ( time_dim . CumulVar ( start ) ) routing . AddVariableMinimizedByFinalizer ( time_dim . CumulVar ( routing . End ( v ) ) ) params = pywrapcp . DefaultRoutingSearchParameters ( ) params . first_solution_strategy = routing_enums_pb2 . FirstSolutionStrategy . PATH_CHEAPEST_ARC params . local_search_metaheuristic = routing_enums_pb2 . LocalSearchMetaheuristic . GUIDED_LOCAL_SEARCH params . time_limit . seconds = 5 solution = routing . SolveWithParameters ( params ) if not solution : print ( \"No feasible plan. Relax a window or add a vehicle.\" ) return total = 0 for v in range ( data [ \"num_vehicles\" ] ) : index = routing . Start ( v ) parts = [ ] while not routing . IsEnd ( index ) : t = solution . Min ( time_dim . CumulVar ( index ) ) parts . append ( f \"{manager.IndexToNode(index)} (t={t})\" ) index = solution . Value ( routing . NextVar ( index ) ) t = solution . Min ( time_dim . CumulVar ( index ) ) parts . append ( f \"{manager.IndexToNode(index)} (t={t})\" ) total += t print ( f \"Vehicle {v}: \" + \" -> \" . join ( parts ) ) print ( \"Sum of route end times:\" , total ) main ( ) Running it prints one line per vehicle: Vehicle 0: 0 (t=0) -> 7 (t=2) -> 4 (t=10) -> 3 (t=16) -> 1 (t=21) -> 0 (t=29) Vehicle 1: 0 (t=0) -> 5 (t=3) -> 6 (t=7) -> 2 (t=12) -> 8 (t=19) -> 0 (t=24) Sum of route end times: 53 Every arrival time falls inside the window of its stop. The solver arrives at node 3 at t=16, exactly when its window opens, and it did so on purpose: arriving early would only add waiting time. Why Does Time Behave Like a Dimension? OR-Tools tracks any quantity that accumulates along a route, such as distance, load or time, as a dimension. For time, AddDimension takes four things that are easy to mix up: transit : the callback that returns travel time plus service time between two stops. slack_max (30 here): how long a vehicle may wait at a stop before moving on. Without slack, a van that arrives early could not wait for a window to open, and many models would become infeasible. capacity (120 here): the horizon, meaning the latest value the time variable may take. fix_start_cumul_to_zero : set to False so the solver can choose a start time inside the depot window. Windows are then applied with CumulVar(index).SetRange(start, end) . The cumulative variable at a node is the arrival time (or the start of service), so a range on it is exactly a time window. One detail in the callback matters. Service time is added to the leaving node, not the arriving node. That keeps the depot at zero and makes the arrival time at the next stop include the time spent at the previous one. What Changes the Quality of the Solution? Two search settings do most of the work: first_solution_strategy builds an initial plan quickly. PATH_CHEAPEST_ARC repeatedly extends a route along its cheapest feasible arc. local_search_metaheuristic improves that plan. Guided local search escapes local minima by penalizing features that keep appearing in poor solutions. Always set a time limit. Without it, guided local search runs until you stop it. For a few hundred stops, a limit between 10 and 60 seconds is a common starting point, and you can measure how much the objective improves as you raise it. The two AddVariableMinimizedByFinalizer calls ask the solver to start routes as late as possible and end them as early as possible. This removes idle time at the depot that would otherwise appear in the schedule. What Should You Do When No Feasible Plan Exists? Real data produces infeasible windows all the time. A customer requests a two-minute window on the far side of town, or one van cannot reach two tight stops in sequence. The code above prints a message when SolveWithParameters returns None , but a dispatcher needs more than that. There are two common patterns. Pattern 1: make a window soft. Allow late arrival, but charge for it: index = manager . NodeToIndex ( 3 ) time_dim . SetCumulVarSoftUpperBound ( index , 18 , 100 ) # latest preferred time, penalty per minute late Pattern 2: allow a stop to be dropped, at a price. A disjunction lets the solver skip a node if serving it costs more than the penalty: PENALTY = 1000 for node in range ( 1 , n ) : routing . AddDisjunction ( [ manager . NodeToIndex ( node ) ] , PENALTY ) Set the penalty well above any realistic route cost so a stop is only skipped when no feasible alternative exists. Dropped nodes can then be listed for the dispatcher to reschedule or to move to another vehicle. What Else Is Needed Before This Becomes Software? The solver is only the core. A usable product also needs: A travel time source that reflects traffic by time of day, refreshed on a schedule. Capacity dimensions (weight, volume) if vehicles have limits, added the same way as the time dimension. A way to re-plan during the day when a customer cancels or a van is delayed. An API and a driver app, so routes reach the people who drive them. Logging of inputs and solutions, so you can explain a plan after the fact. If you plan to build route optimization software around a solver like this, define the matrix source and the re-planning flow early, because they drive most of the integration effort. Summary VRPTW looks intimidating, but OR-Tools reduces it to a handful of building blocks: a transit callback, a time dimension with slack, a range on each customer, and search parameters with a time limit. Soft bounds and disjunctions cover the cases where reality does not fit the windows. Copy the example, change the matrix and windows to match your own data, and watch how the plan reacts when you tighten a window by a few minutes.",
+            "url": "https://dev.to/williamsj04/route-optimization-software-solving-the-vehicle-routing-problem-with-time-windows-using-or-tools-h9o",
+            "source": "DEV Community",
+            "category": "developpement",
+            "tags": [
+                "developpement",
+                "programmation",
+                "python",
+                "web",
+                "windows"
+            ],
+            "published_at": "2026-12-24T13:00:03+00:00",
+            "collected_at": "2026-12-24T13:00:40.232096+00:00"
+        },
+        {
+            "id": "088611c66f64e0b6a0fd7e67fa74e2c0b6ac8e718fdb7005e157177eb35ab269",
+            "title": "Episodic vs Semantic Agent Memory in Plain Postgres Tables",
+            "description": "Why Dumping Chat Transcripts Into a Vector Store Fails Most agent tutorials treat memory as a single bucket: embed every message, shove it into a vector index, and retrieve the top five chunks on the next run. Within two weeks of real usage, that architecture turns toxic. Why? Because a user saying \"Actually, we switched from Redis to Postgres for queues last Tuesday\" sits right next to five older transcripts praising Redis. Both match the query queue backend with high cosine similarity, and the agent contradicts itself. Human and production agent memory need two distinct storage models: Episodic memory : An append-only timeline of what happened, when it happened, and which tool produced the observation. Semantic memory : Curated, mutable current facts about preferences, environment architecture, and learned rules—with explicit supersession. You can model both reliably in plain PostgreSQL without exotic infrastructure. Designing the Two-Table Schema Here is a clean Postgres schema using standard relational columns plus pgvector (or full-text tsvector if you want zero extensions). Notice how semantic_facts tracks confidence, temporal validity, and superseded_by links. CREATE EXTENSION IF NOT EXISTS vector ; -- 1. Episodic Memory: immutable event log of agent runs CREATE TABLE episodic_events ( id BIGSERIAL PRIMARY KEY , tenant_id TEXT NOT NULL , session_id UUID NOT NULL , step_index INT NOT NULL , actor TEXT NOT NULL , -- 'user' | 'assistant' | 'tool' event_type TEXT NOT NULL , -- 'decision' | 'error' | 'observation' summary TEXT NOT NULL , payload_json JSONB NOT NULL DEFAULT '{}' :: jsonb , embedding VECTOR ( 1536 ) , created_at TIMESTAMPTZ NOT NULL DEFAULT now ( ) ) ; CREATE INDEX idx_episodic_tenant_time ON episodic_events ( tenant_id , created_at DESC ) ; -- 2. Semantic Memory: distilled, conflict-aware current truths CREATE TABLE semantic_facts ( id UUID PRIMARY KEY DEFAULT gen_random_uuid ( ) , tenant_id TEXT NOT NULL , subject_key TEXT NOT NULL , -- e.g. 'infra.queue_backend' fact_text TEXT NOT NULL , confidence REAL NOT NULL CHECK ( confidence BETWEEN 0 AND 1 ) , source_event_id BIGINT REFERENCES episodic_events ( id ) , superseded_by UUID REFERENCES semantic_facts ( id ) , last_verified TIMESTAMPTZ NOT NULL DEFAULT now ( ) , created_at TIMESTAMPTZ NOT NULL DEFAULT now ( ) ) ; -- Enforce at most ONE active fact per subject_key per tenant CREATE UNIQUE INDEX uniq_active_semantic_fact ON semantic_facts ( tenant_id , subject_key ) WHERE superseded_by IS NULL ; That partial unique index ( WHERE superseded_by IS NULL ) is the secret weapon. It guarantees at the database level that two conflicting active truths for infra.queue_backend cannot coexist. Atomic Fact Supersession in SQL When a consolidation worker extracts a new fact from recent episodic events, it updates semantic memory inside a single transaction—retiring the old fact and pointing superseded_by to the new row. BEGIN ; WITH new_fact AS ( INSERT INTO semantic_facts ( tenant_id , subject_key , fact_text , confidence , source_event_id ) VALUES ( 'acme-prod' , 'infra.queue_backend' , 'Use PostgreSQL SKIP LOCKED queues instead of Redis for background jobs.' , 0.95 , 4821 ) RETURNING id , tenant_id , subject_key ) UPDATE semantic_facts old SET superseded_by = new_fact . id FROM new_fact WHERE old . tenant_id = new_fact . tenant_id AND old . subject_key = new_fact . subject_key AND old . id <> new_fact . id AND old . superseded_by IS NULL ; COMMIT ; Note: If you run the UPDATE before the INSERT , or use DEFERRABLE INITIALLY DEFERRED on the unique constraint, Postgres handles the swap cleanly even when an active row already exists. Let's make sure the unique index is a CONSTRAINT ... DEFERRABLE INITIALLY DEFERRED in production so the INSERT never collides mid-transaction before the UPDATE executes. Querying Memory With Recency Decay When assembling context for a new run, pull active semantic facts first, then pull episodic events weighted by both similarity and recency: -- Fetch active architectural/user facts (always crisp, zero contradictions) SELECT subject_key , fact_text , confidence FROM semantic_facts WHERE tenant_id = $1 AND superseded_by IS NULL AND confidence >= 0.70 ORDER BY last_verified DESC LIMIT 20 ; -- Fetch top episodic lessons with 30-day time decay SELECT id , event_type , summary , created_at , ( 1 - ( embedding <=> $2 :: vector ) ) * EXP ( - EXTRACT ( EPOCH FROM ( now ( ) - created_at ) ) / ( 30 * 86400 ) ) AS ranked_score FROM episodic_events WHERE tenant_id = $1 AND event_type IN ( 'decision' , 'error' ) ORDER BY ranked_score DESC LIMIT 8 ; Key takeaway: Episodic memory records what happened so you can debug and learn from failures. Semantic memory records what is currently true so your agent never acts on stale assumptions. Common Pitfalls to Avoid Writing semantic facts synchronously on every turn : Run a lightweight async consolidation job after a session ends or every 10 steps instead of adding extraction latency to the user's critical path. Skipping provenance links : Keeping source_event_id lets engineers trace why an agent believes a fact and delete poisoned memories safely. Ignoring confidence decay : Facts unverified for 180 days should drop in confidence until reconfirmed, preventing ancient assumptions from steering fresh projects. Forgetting retention policies on episodic logs : Keep semantic_facts indefinitely (they are tiny), but partition or archive episodic_events older than 90 days so vector index scans stay fast. Running a Periodic Decay Sweep A single daily SQL statement keeps stale preferences from outranking recent engineering decisions: UPDATE semantic_facts SET confidence = GREATEST ( 0.20 , confidence * 0.95 ) WHERE superseded_by IS NULL AND last_verified < now ( ) - INTERVAL '30 days' ; Plain Postgres gives you transactions, foreign keys, partial indexes, and hybrid vector search in one engine—more than enough for rock-solid agent memory. Do follow me for more such content...",
+            "url": "https://dev.to/zubair933/episodic-vs-semantic-agent-memory-in-plain-postgres-tables-5ejl",
+            "source": "DEV Community",
+            "category": "web",
+            "tags": [
+                "developpement",
+                "programmation",
+                "web"
+            ],
+            "published_at": "2026-12-24T13:00:02+00:00",
+            "collected_at": "2026-12-24T13:00:40.233084+00:00"
+        },
+        {
+            "id": "87b4a07f081b3c9df3fd829988364452162a4c58bc644bc1af8c20a828ecf1c1",
+            "title": "Auditing kajisho5/ffmpeg-skill (18.6k Stars): SPEC Contract-Derived MCP, 5 Workflows, and 4 Open Issues",
+            "description": "Direct takeaway: as of Dec 24, 2026 ( 18,634 GitHub stars, MIT, version 4.40.44 , latest commit 6e452fe on Dec 22, 2026), kajisho5/ffmpeg-skill ships 41 local FFmpeg editing scripts written strictly in the Python 3.10+ standard library, with zero cloud calls and zero API keys. Its best engineering idea is SPEC (Self-Producing Execution Contract): scripts/_contract.py inspects every script's live argparse parser at runtime to build JSON schemas, and mcp/server.py exposes those exact schemas without maintaining a duplicate tool manifest. Before adopting it in automated video pipelines, check four open issues filed Dec 21-22: #942 ( render.py --init --dry-run still writes the file), #936 ( fit.py --aspect 9:16 on 1280x720 outputs 406x720 with black bars), #947 ( broll.py rewrites adelay to 2 channels on multichannel A-roll), and #939 ( loudness.py --versions and loop.py silently drop secondary stereo tracks when track 1 is mono). 1. Primary source check: what the repo actually runs Checking the repository root ( skills/ffmpeg-skill , mcp/server.py , scripts/_contract.py , package.json , README.md , and open issues) clears up two details people often assume: 12 stable tools by default, 41 callable : mcp/server.py intentionally advertises only MCP_CORE_TOOLS ( render , look , caption , export , check , fit , cut , audio , loudness , graphics , silence , probe ) in tools/list to keep context token cost low. Set FFMPEG_SKILL_MCP_FULL=1 to list all 41 tools (note crop is now an alias of fit --rect since 4.19). As the author clarified in issue #945 (Dec 22), the stable vs beta label is a 4.x API compatibility promise, not a reliability grade. No built-in vision or face tracking : look.py only generates a PNG contact sheet. Cropping anchors ( fit.py --fit crop --crop-x/-y ) and scene ranking ( scenes.py --highlights ) do not detect subjects; your calling multimodal agent has to inspect the PNG and decide what stays in frame. 2. Five concrete workflows worth copying Install and probe capabilities per tool : run npx ffmpeg-skill (supports Claude Code, Cursor, Codex, and MCP), then npx ffmpeg-skill doctor --json . Check the per-tool usable field instead of stopping at overall ok , because one missing optional filter (such as a stock Homebrew FFmpeg build lacking libass for subtitles or libvidstab ) flips overall ok to false even when most tools work. Keep MCP and CLI schemas single-sourced : copy the _contract.py pattern into your own internal agent tools. Intercepting argparse inside tests ( tests/test_contract.py ) catches schema drift in CI instead of discovering broken flags in production. Inspect one tool schema instead of dumping 950 KB : run npx ffmpeg-skill contract --json --tool cut ( ~60 KB ) rather than the full static dump ( ~950 KB ) when debugging flag mappings. Plan-before-render with input fingerprinting : every tool supports --dry-run and --plan FILE , saving fingerprinted inputs that render.py FILE executes later while refusing to run if a source clip changed. Compact JSON for agent loops : pass --json-brief instead of --json to trim output to status, output path, verified , a compact probe summary, and command count (roughly one third of the bytes). 3. Limitations from Dec 21-22 open issues Dry-run write leak ( #942 , Dec 22, 2026) : render.py --init FILE --dry-run and --write-project FILE --dry-run printed [dry-run] would write FILE yet still created the file on disk. Avoid trusting --dry-run on project initialization commands until the fix merges. One-flag social reframe trap ( #936 , Dec 21, 2026) : running fit.py --aspect 9:16 alone on a 1280x720 clip produced a 406x720 letterboxed canvas instead of standard 1080x1920 , causing downstream platform checks to fail. Specify target dimensions explicitly or wait for the fix. Multichannel and multi-track audio edges ( #947 and #939 , Dec 22, 2026) : broll.py rewrote adelay=1000:all=1 into two-channel adelay=1000|1000 on 5.1 A-roll, and loudness.py --versions plus loop.py dropped a second default stereo track without warning when track 1 was mono. Transcription is bring-your-own : caption.py --transcribe requires a separate local engine such as pip install faster-whisper , which downloads model weights on first run. If you build your own internal MCP tools on top of existing REST APIs or CLIs, this repo is a practical reference for contract derivation and probe-first verification. Repository: https://github.com/kajisho5/ffmpeg-skill Chinese Builders Archive For Chinese-reading engineers, our 10 completed AI engineering builds (25 illustrated lessons + 10 A4 PDFs) and open-source skill teardowns are archived in Knowledge Planet 无限生长 AI (ID 76686159, 33 RMB off coupon valid until 2027-02-28): https://t.zsxq.com/BKKFh",
+            "url": "https://dev.to/krisfang/auditing-kajisho5ffmpeg-skill-186k-stars-spec-contract-derived-mcp-5-workflows-and-4-open-1j47",
+            "source": "DEV Community",
+            "category": "developpement",
+            "tags": [
+                "anthropic",
+                "developpement",
+                "git",
+                "programmation",
+                "python",
+                "rust",
+                "web"
+            ],
+            "published_at": "2026-12-24T13:00:02+00:00",
+            "collected_at": "2026-12-24T13:00:40.233782+00:00"
+        },
+        {
+            "id": "02e5df0016185fdef2ff9634e69d8f50d14b68ad6dcb464dba62fe83c4f547cc",
+            "title": "How to Extract Vocals with Demucs on CPU and Measure Processing Time",
+            "description": "📝 Originally published (in Japanese) at forge.workstyle.tech . TL;DR Demucs htdemucs can extract vocals on a CPU through the Python API. In the measured environment, a 30-second clip took about 36 seconds with Demucs alone and about 41–51 seconds end to end through the app. A job queue and page-level polling keep long-running results visible after switching tools. Conclusion First You can call htdemucs through its Python API, normalize the input, split it into four stems, and extract just the vocals. For a 30-second audio clip, Demucs alone took about 36 seconds, while the full process through the app UI took about 41–51 seconds. You can compare quality before and after using SQUIM’s PESQ estimate, but the values shown here come from measuring one synthesized test clip at a time. How Fast Is Demucs on a CPU? It helps to separate the measurements. Demucs’ processing time when run with a model is not the same as the time from uploading a file in the app to seeing the result on screen. When I measured Demucs directly, it took about 36 seconds for 30 seconds of audio, and about 21–26 seconds for 20 seconds of audio. There was no difference in speed between 4 and 8 threads. Measured end to end through the app, it took about 41–51 seconds for 30 seconds of audio. This includes loading the model and quality checks before and after processing. The manual lists the time as about 40 seconds. The measurements were taken in a virtual machine, using QEMU virtual CPUs. I don’t know the CPU model, and I haven’t measured performance on a GPU. So these numbers don’t represent the performance of any specific CPU product. On your own server, use audio of the same length and measure Demucs by itself separately from the full app workflow. How can you extract only the vocals with the Python API? The implementation uses Demucs’s Python API to split the audio into four sources, then selects vocals , instead of using the CLI option --two-stems=vocals . Specify the model name with the VOICE_CANVA_SEPARATE_MODEL environment variable. If it is not set, the default is htdemucs . MODEL_NAME = os . environ . get ( \"VOICE_CANVA_SEPARATE_MODEL\" , \"htdemucs\" ) from demucs . pretrained import get_model ; m = get_model ( MODEL_NAME ) ; m . eval ( ) out = apply_model ( model , ( ( x - mean ) / std ) [ None ] , shifts = 1 , split = True , overlap = 0.25 , progress = False , device = _device ( ) ) [ 0 ] voice = ( out [ model . sources . index ( \"vocals\" ) ] * std + mean ) . mean ( 0 ) The input is normalized using its mean and standard deviation before being passed to the model. The output is returned to its original scale using the same values, and the vocals component is selected. In the code, model.sources.index(\"vocals\") is where the voice is selected from the four sources. The device is cuda when CUDA is available, and cpu otherwise. Setting VOICE_CANVA_DEVICE=cpu forces CPU use even in an environment with CUDA. MPS is not used because it may not work. There are input length limits. Only the first three minutes are processed, and audio shorter than one second is rejected. The output is a 16-bit WAV normalized to 0.9. The model is fetched through torch.hub and, by default, saved to ~/.cache/torch/hub/checkpoints/ . The model is about 80 MB and is downloaded only the first time. The weights are not bundled. This implementation is part of the asset tools in my own voice design app. It is open-source software for creating and transforming voices, and it uses human speech as material for conversion. How Can the UI Wait for a Long-Running Process? Audio separation is queued as a job instead of making the UI wait synchronously within the same request. The implementation uses a single thread and stores job states in a table. _QUEUE = queue . Queue ( ) ; _JOBS = { } ; _LOCK = threading . Lock ( ) submit() saves the WAV file, adds the job to the table, and puts its ID in the queue. If no worker thread is running, it starts one. _work() takes jobs from the queue in order and processes them under a lock. The states are queued , processing , done , or error . The API has three endpoints: POST /tools/separate to submit a job GET /tools/separate/{id} to check its status GET /tools/separate/{id}/audio to retrieve the audio The estimated wait time is calculated by multiplying the audio duration by the number of processing seconds per second of audio. The initial value is 1.2 seconds, and it is updated with the measured time after each job finishes. Only the 20 most recent results are kept. The UI checks each job’s status every two seconds. It updates the progress display and, once the job is complete, adds the output to the asset tray. Because heavy processing jobs are queued and run one at a time, separation can proceed in order even while the UI is handling multiple audio files. What if Polling Stops When You Switch Tools? In the initial implementation, polling lived inside SeparateTool , a component of the background music removal tool. The asset tool screen displays only one tool at a time. So when you switched to another tool, SeparateTool was removed from the screen, and the polling that checked its status stopped too. Even after the separation finished on the server, the asset tray still showed “Processing.” Since the job had completed, there was no sign of failure on the server side. To fix this, I moved the polling logic into useSeparateWatcher and called it once from the asset tools page ( tools.tsx ). useSeparateWatcher ( ) ; // Keep background music removal running in the background when switching screens The sep field in Zustand's toolsStore keeps track of which job is being monitored. Even when the tool component on screen changes, monitoring at the page level continues. I confirmed that the job finished in 51 seconds and the result appeared in the tray, even with another tool open. When handling long-running tasks from a screen, consider the execution location and the status monitoring location separately. If monitoring is tied to the lifecycle of a temporary screen component, progress checks will stop when you leave that screen. How can you verify with numbers that the voice sounds cleaner? Instead of relying only on subjective listening, you can display SQUIM's PESQ estimates before and after processing. The implementation converts the audio to 16 kHz and uses the middle 12 seconds. It uses the same function as the check performed when registering an anchor; the recommended registration threshold is 2.3. from torchaudio . pipelines import SQUIM_OBJECTIVE ; SQUIM_OBJECTIVE . get_model ( ) . eval ( ) In one example measured through the UI, a 30-second synthesized clip combining speech and background music went from 1.14 to 2.62. When the same type of material was sent directly through the API, it went from 1.14 to 3.09. In a 20-second example measured directly with Demucs alone, audio with background music mixed in at the same volume as the voice went from 1.15 to 2.50, while audio mixed with strong white noise went from 1.14 to 2.27. With clean speech as input, the score went from 3.37 to 3.34, with no major degradation. The SI-SDR for the background-music example went from 0 dB to 18 dB. All of these values come from measuring one locally synthesized test clip at a time; they are not averages. No real videos with background music were measured. Even when using SQUIM scores for evaluation, do not treat these examples as results for your own material. Check the before-and-after values using your own input. Do Other Media Processing Tasks Need to Run on the Server? In this app’s media tools, the only heavy server-side task is removing background music and noise with Demucs. Audio extraction, trimming, pitch shifting, combining, and recording all happen in the browser. We use the Web Audio API to load audio. We decode it with decodeAudioData , then use OfflineAudioContext to convert it to mono at 44.1 kHz. If the browser can play the format, we can also extract audio from video files. Trimming, deleting, fading, and combining clips with crossfades all operate directly on Float32Array . We also write WAV files ourselves. For pitch shifting, we use soundtouchjs 0.3.0. You can adjust pitch by −12 to +12 semitones and tempo from 0.5× to 2.0×. Since it has no type definitions, I wrote them myself. With this setup, the server handles heavy source separation, while other editing operations run in the browser. There’s no need to move the entire media toolkit to the server. Key takeaways Call htdemucs through the Python API, separate four sources, and select vocals . Normalize the input with its mean and standard deviation, then restore the output scale; set VOICE_CANVA_DEVICE=cpu to use the CPU. Measure Demucs alone separately from the full app flow, and record the environment and audio length. Queue long jobs one at a time and poll from a location that remains active when tool components switch. Compare SQUIM PESQ estimates before and after processing, treating each input’s result individually. Related Articles How to Fix WSL2 Not Reaching VOICEVOX on Windows",
+            "url": "https://dev.to/orca_forge/how-to-extract-vocals-with-demucs-on-cpu-and-measure-processing-time-1ij6",
+            "source": "DEV Community",
+            "category": "hardware",
+            "tags": [
+                "developpement",
+                "programmation",
+                "python",
+                "web",
+                "windows"
+            ],
+            "published_at": "2026-12-24T13:00:01+00:00",
+            "collected_at": "2026-12-24T13:00:40.234955+00:00"
+        },
+        {
+            "id": "e7f66b07fa051f767093a92a26a5845b4e1eb07b48370168e94963923f555952",
+            "title": "Christmas pictionary words for a work party: 36 office-safe ideas and three ground rules",
+            "description": "A work party asks more of a game than a family evening does. The group has different ages, different beliefs and different amounts of patience, and nobody wants a word that makes the room go quiet. These Christmas pictionary words are written for that room: 36 of them, all safe to draw in front of a manager. Pictionary is a name owned by another company, and Board It has no link to it; the word is here because it is what people type when they look for a list. What makes a word safe for colleagues? A safe word is about things, not people. It does not need anyone to share a faith, and it does not tease anyone for a habit. \"Paper hat\" is safe; \"the colleague who leaves early\" is not. It should also be drawable by someone who has not drawn since school. If the finance team can sketch it in a few lines, it belongs. Three ground rules for the host First, anyone may pass on a word, no questions asked. Second, nobody scores for being the strongest artist, so the game rewards guessing and cheering. Third, keep the first round short, since a shy player will join in once the room is laughing. I put these first because a good list does not rescue a bad start. A host who says the rules out loud in the first minute saves the next hour. Office life at Christmas secret gift swap office party desk decorations paper hat party playlist out-of-office reply year-end report last day before the break team lunch festive jumper day shared box of biscuits new year plan Festive classics snowman tree present wreath candle sleigh snowflake candy cane star bauble stocking fairy lights Everyday actions wrapping a gift hanging a bauble singing carols building a snowman pulling a cracker writing cards baking biscuits ice skating decorating a desk carrying too many presents queueing for coffee answering the last email How long should it take? Keep it short enough that people stay. The game is listed at 20 to 25 minutes on its page, which fits inside a lunch break or the last slot before a team heads off for the holidays. Put it right after the formal part of the party, not before, so latecomers do not miss the speeches. Pick the words in advance and trim the list to what you can use. Twelve words per group of players is plenty, and the spare ones can wait for next year. Can you run it on a video call? Yes, and a call is where this works especially well. I make a free game site called Board It , and its Draw and Guess table seats two to twelve, so a team of eight or ten can all draw at the same time on separate screens. Guests need only to type a name, so nobody has to register with anything. A custom list loaded by the host stays out of the players' sight, which is how this list becomes the game. The clock starts at 100 seconds a drawing, and a colleague who joins late can still step into a game already running. For a team larger than twelve, run two tables and put the results side by side at the end. A drawing game online with friends at work is a team activity that needs no preparation beyond the list, and the call stays on while the drawings are shown. What if someone does not want to draw? Let them guess. A guessing game needs far more guessers than drawers, and a person who shouts the right answer is helping the room as much as the person at the pencil. A table of eight playing three rounds needs 24 drawings, and even if each used its whole 100 seconds the game would end inside 40 minutes, so a team can skip a round and leave on time. Ahmed Moaz builds Boardit, a free browser game site.",
+            "url": "https://dev.to/board_it_b11ff7d58bf863f8/christmas-pictionary-words-for-a-work-party-36-office-safe-ideas-and-three-ground-rules-55c9",
+            "source": "DEV Community",
+            "category": "web",
+            "tags": [
+                "developpement",
+                "programmation",
+                "web"
+            ],
+            "published_at": "2026-12-24T13:00:00+00:00",
+            "collected_at": "2026-12-24T13:00:40.235414+00:00"
+        },
+        {
+            "id": "d43483b628d587687892c1f55e44549a96490b15e2a6497f7a6757b4812c51fe",
+            "title": "Your Meeting Bot Recorded Everyone. Did Anyone Actually Agree?",
+            "description": "The meeting bot joined quietly, took perfect notes, and created a problem nobody voted for. It happens in offices every day now. Someone adds an AI notetaker to a call. A small label appears, or maybe it does not. People discuss salaries, client problems, health issues, hiring doubts, and half formed ideas. Later, a neat summary lands in inboxes, chats, and shared drives. Useful? Absolutely. Consented to in any meaningful way? That is less clear. We have started treating recording as a productivity feature instead of a trust decision. The bot is framed as a helpful assistant, so questioning it feels old fashioned. But a transcript is not just notes. It is a searchable record of who said what, when they said it, and sometimes how they sounded while saying it. That changes behaviour. People speak differently when they know every sentence may be stored, summarised, and forwarded. A junior employee may stop raising a concern. A client may avoid sharing the real reason a project is stuck. A manager may perform for the record instead of solving the problem in the room. Consent is more than a tiny banner Many tools show a recording notice, and that is a start. But notice is not the same as agreement. Did everyone understand where the transcript goes? Who can search it later? How long is it kept? Is it used to train models, score employees, or build profiles of clients? Can someone ask for a pause without looking difficult in front of their boss? These questions matter even more across borders and cultures. A team may include people in different countries, contractors, job candidates, doctors, lawyers, or customers sharing sensitive details. One person clicking record should not quietly decide the privacy rules for everyone else. Businesses also create risk for themselves. A casual comment becomes a permanent quote. A brainstorm becomes evidence of a promise nobody meant to make. A summary generated by AI may sound confident while missing sarcasm, context, or the sentence that changed the meaning. Then that summary travels further than the meeting ever would have. None of this means meeting bots should be banned. Good notes save time, help absent teammates, support accessibility, and stop the classic problem where five people leave with five versions of a decision. For many routine meetings, recording with clear agreement is a gift. The fix is to make consent real and easy. Ask at the start, in plain language. Say what is being recorded, where the notes will go, and how someone can request a pause or deletion. Make the off switch normal, not dramatic. Keep sensitive meetings bot free by default. Limit who can access transcripts. Set a retention period and actually follow it. Leaders should model this. If the most senior person says, \"I would like to record for notes, is everyone comfortable, and please speak up if not,\" the room learns that privacy is respected. If leaders record silently and share summaries widely, the room learns a different lesson. Product teams have work to do as well. Consent should not hide in settings. Guests should see clear choices before joining. Hosts should get warnings when a meeting title or participant list suggests sensitivity. Deletion should be simple, visible, and complete across summaries and copies, not just the original audio. AI productivity tools will keep getting better at listening. The question is whether our workplace habits will get better at asking. Trust is also a productivity tool, and it is much harder to rebuild than a transcript. Would you speak as freely in your next meeting if you knew a bot was recording and summarising everything? A small taste \"Act as a meeting consent policy writer. Draft a short, friendly script a host can read before turning on an AI notetaker, covering purpose, access, retention, pause requests, and deletion, in plain business language. Meeting type: ...\" Lets connect for the full prompt. Mohammad Farhan Habib Faraz, Senior Prompt Engineer & Prompt team lead. PowerinAI Email: fh.faraz@gmail.com Whatsapp: 01670309328 Explore my open-source work on GitHub: https://github.com/farhanhabibfaraz",
+            "url": "https://dev.to/faraz_farhan_83ed23a154a2/your-meeting-bot-recorded-everyone-did-anyone-actually-agree-5495",
+            "source": "DEV Community",
+            "category": "developpement",
+            "tags": [
+                "developpement",
+                "git",
+                "programmation",
+                "rust",
+                "web"
+            ],
+            "published_at": "2026-12-24T13:00:00+00:00",
+            "collected_at": "2026-12-24T13:00:40.235935+00:00"
+        },
+        {
+            "id": "e9bc47145679eb7cf5fcdd4d78a49a7270f7d29f70f52674a8747e6326bfd057",
+            "title": "Fix \"Autoloaded options could affect performance\" in WordPress with SQL and WP-CLI",
+            "description": "Site Health says \"Autoloaded options could affect performance\". Here is how to find out which options are to blame and fix them without deleting anything. What the warning means On each request, WordPress loads every autoloaded row from wp_options in one query. Themes, plugins and core all put settings there. When a plugin stores logs or cached data the same way, every page view has to carry it. Since 6.6, WordPress warns you when the total goes above 800 KB . 1. Measure it With WP-CLI: wp option list --autoload=on --format=total_bytes Or in SQL. Change wp_ if you use another prefix: SELECT COUNT (*) AS options, ROUND(SUM(LENGTH(option_value)) / 1024) AS kb FROM wp_options WHERE autoload IN ('yes', 'on', 'auto', 'auto-on'); Watch out for older snippets that only check autoload = 'yes' . WordPress 6.6 added new values, so those queries now miss rows. The four above are what core uses in wp_autoload_values_to_autoload() . 2. Find the largest options SELECT option_name , autoload , ROUND ( LENGTH ( option_value ) / 1024 , 1 ) AS kb FROM wp_options WHERE autoload IN ( 'yes' , 'on' , 'auto' , 'auto-on' ) ORDER BY LENGTH ( option_value ) DESC LIMIT 20 ; A few large rows often make up most of the total. 3. Find out who owns each one The prefix usually gives it away. If not, search the code: grep -rn \"the_option_name\" wp-content/plugins wp-content/themes No match can mean the plugin is gone and left its data behind. It can also mean the name is built in code, so search for part of it too. 4. Turn autoload off before you delete wp option set-autoload the_option_name off Or in PHP, since WordPress 6.4: wp_set_option_autoload ( 'the_option_name' , false ) ; The option stays in the database and get_option() still returns it. If something needs it, that costs one extra query on that page. To undo the change, set it back to on . Do not do this to options that are used on every page, such as siteurl , active_plugins or rewrite_rules . You would swap one query for several. Then measure again and compare your server response time before and after. If the total was small to begin with, you may not see any difference, and the slow part is somewhere else. If you write plugins Pass the autoload argument yourself: // Needed on every request. add_option ( 'myplugin_settings' , $defaults , '' , true ) ; // Only used on one admin screen. add_option ( 'myplugin_import_log' , array ( ) , '' , false ) ; There is a catch with existing options. update_option() only changes the autoload flag if the value changes too: // Same value as before, so autoload does not change. update_option ( 'myplugin_import_log' , $same_value , false ) ; // This one works. wp_set_option_autoload ( 'myplugin_import_log' , false ) ; If you want to fix autoload for people who already use your plugin, call wp_set_option_autoload() in your upgrade routine. Core helps a little here. Since 6.6, an option larger than 150,000 bytes is not autoloaded by default, unless the plugin explicitly passes true . And please delete your options in uninstall.php , or offer a setting for it. Short version Measure with all four autoload values. List the 20 largest options. Work out who owns them. Turn autoload off, test, and only then think about deleting. What is the biggest autoloaded option you have found on a live site? This article was written with AI. The SQL was run on a WordPress 7.1 install, and the function behaviour was checked in core. The WP-CLI commands come from its documentation.",
+            "url": "https://dev.to/nexurasecurity/fix-autoloaded-options-could-affect-performance-in-wordpress-with-sql-and-wp-cli-1ai0",
+            "source": "DEV Community",
+            "category": "developpement",
+            "tags": [
+                "developpement",
+                "php",
+                "programmation",
+                "web"
+            ],
+            "published_at": "2026-12-24T13:00:00+00:00",
+            "collected_at": "2026-12-24T13:00:40.236401+00:00"
+        },
+        {
+            "id": "8b7d2ef335c961680556525c48212f9ca9d0c685efaae1f40db78ff1586cc88b",
+            "title": "An llms.txt Checker in 50 Lines of Python: Lint the File Against the Spec",
+            "description": "I wrote this with help from an AI assistant for editing; the linter, the runs and the opinions are mine. There are plenty of llms.txt generators and a growing list of online llms.txt checkers. What I wanted was something I could run in CI against my own file after every edit, with no account and no upload. The llms.txt proposal makes that possible, because it describes the format as human readable but \"in a precise format allowing fixed processing methods (i.e. classical programming techniques such as parsers and regex).\" So here's a linter built from the spec's own rules, and what it said about my file on 17 November 2026. What does the llms.txt spec actually require? Only an H1. Everything else is optional but ordered. The spec lists the sections in this order: An H1 with the name of the project or site. \"This is the only required section.\" A blockquote with a short summary. Zero or more markdown sections of any type except headings . Zero or more sections delimited by H2 headers, containing \"file lists\" of URLs. And each file list \"is a markdown list, containing a required markdown hyperlink name , then optionally a : and notes about the file.\" An H2 called Optional is reserved, by convention, for links an agent can skip. That gives us five checks a script can make without guessing: The first non-empty line is an H1, and there's only one. A > summary appears right after it. No H3 or deeper anywhere, because the format only defines H1 and H2. Every non-empty line under an H2 is a - [name](url) item, with optional : notes . Every linked URL answers 200 (optional, because it costs one request per link). The linter import re , sys , time , urllib . request ITEM = re . compile ( r \"^\\s*[-*] \\[[^\\]]+\\]\\((\\S+?)\\)(: .+)?\\s*$\" ) def fetch ( url , method = \"GET\" ) : req = urllib . request . Request ( url , method = method , headers = { \"User-Agent\" : \"llms-lint/0.1\" } ) with urllib . request . urlopen ( req , timeout = 20 ) as r : return r . status , r . read ( ) . decode ( \"utf-8-sig\" , \"replace\" ) def lint ( text ) : problems , links , section , bad = [ ] , [ ] , None , { } lines = text . splitlines ( ) first = next ( ( i for i , l in enumerate ( lines ) if l . strip ( ) ) , None ) if first is None or not lines [ first ] . startswith ( \"# \" ) : problems . append ( \"line 1: file must start with an H1 (# Name)\" ) if not any ( l . startswith ( \"> \" ) for l in lines [ : ( first or 0 ) + 5 ] ) : problems . append ( \"no blockquote summary right after the H1\" ) for n , line in enumerate ( lines , 1 ) : if re . match ( r \"#{3,} \" , line ) : problems . append ( f \"line {n}: H3 or deeper, the spec only uses H1 and H2\" ) elif line . startswith ( \"# \" ) and n - 1 != first : problems . append ( f \"line {n}: second H1\" ) elif line . startswith ( \"## \" ) : section = line [ 3 : ] . strip ( ) elif section and line . strip ( ) : m = ITEM . match ( line ) if m : links . append ( ( n , m . group ( 1 ) ) ) else : bad . setdefault ( section , [ ] ) . append ( n ) for sec , nums in bad . items ( ) : problems . append ( f \"'## {sec}': {len(nums)} line(s) not in '- [name](url): notes' form (lines {nums[0]}-{nums[-1]})\" ) return problems , links if __name__ == \"__main__\" : url = sys . argv [ 1 ] if url . startswith ( \"http\" ) : code , text = fetch ( url ) status = f \"HTTP {code}\" else : status , text = \"local file\" , open ( url , encoding = \"utf-8-sig\" ) . read ( ) problems , links = lint ( text ) print ( f \"{url}: {status}, {len(text.encode())} bytes, {len(links)} links\" ) for p in problems : print ( \" \" , p ) if \"--check-links\" in sys . argv : for n , link in links : try : code = fetch ( link , \"HEAD\" ) [ 0 ] except Exception as e : code = getattr ( e , \"code\" , type ( e ) . __name__ ) if code != 200 : print ( f \" line {n}: {link} -> {code}\" ) time . sleep ( 0.3 ) Run it against a URL, or a local file before you deploy: python llms_lint.py https://example.com/llms.txt --check-links python llms_lint.py ./public/llms.txt How it maps to the spec: ITEM is the file list rule as a regex: a list marker, [name] , (url) , then optionally : and notes. first skips leading blank lines and is where the H1 has to be. The file is decoded with utf-8-sig because the spec allows an optional byte order mark. Lines under an H2 that don't match ITEM are grouped per section, so a long prose section reports once instead of eight times. --check-links sends a HEAD to every linked URL and prints only the ones that don't answer 200. Does it catch a broken file? Here's a deliberately bad file: ## Docs - [Guide](https://example.com/guide) ### Details Some text - Plain note without a link bad-llms.txt: local file, 95 bytes, 1 links line 1: file must start with an H1 (# Name) no blockquote summary right after the H1 line 3: H3 or deeper, the spec only uses H1 and H2 '## Docs': 2 line(s) not in '- [name](url): notes' form (lines 4-5) Four problems, four lines. The one valid item is counted as a link. What did it say about a real llms.txt? My own file, at contento.solutions/llms.txt , with links checked: https://contento.solutions/llms.txt: HTTP 200, 15923 bytes, 57 links '## Contento Academy': 1 line(s) not in '- [name](url): notes' form (lines 32-32) '## Blog': 1 line(s) not in '- [name](url): notes' form (lines 57-57) '## Quoting and republishing': 3 line(s) not in '- [name](url): notes' form (lines 90-92) '## Notes for AI assistants': 8 line(s) not in '- [name](url): notes' form (lines 96-103) The good news first: the H1, the summary and the heading levels pass, and all 57 links answered 200 (the link check prints nothing when every link is fine). The flagged lines are mine, and they're a real deviation, not a bug in the linter: Lines 32 and 57 are one-sentence introductions under the Contento Academy and Blog headings, before the lists start. Useful to a reader. Not part of a file list. Lines 90 to 103 are two sections of plain bullet points with no links: quoting terms, a contact address, how the founder's name is spelled, what the business doesn't promise. They're facts for an assistant, written as a list under H2s. The spec has a place for that kind of content: the free markdown section between the summary and the first H2, where anything except headings is allowed. Moving those two sections up there would make the file pass without losing a word. Whether any agent actually treats the two placements differently, I can't tell you: the spec defines the format, not how each reader weights it. But a precise format is only useful if you follow it, and the fix costs nothing. What doesn't this linter check? Quality, mostly. It can't tell you whether your summary is useful, whether the links point at the pages that matter, or whether the notes are true. That part is editorial, and I wrote about it separately in what to put in an llms.txt file, and what to leave out . It also doesn't check the companion parts of the proposal: the .md versions of pages, and the rel=\"alternate\" and rel=\"describedby\" link relations the spec recommends. Those are a good next 20 lines if you want them. Is there a size limit for llms.txt? The spec doesn't set one. It argues for concise, expert-level content because context windows are still too small for most websites. Mine is about 16 KB, and the byte count is in the first line of the output so you can watch it grow. Should the linter fail the build? Fail on a missing H1 and on broken links. Warn on the rest. A prose line in a file list section is a format deviation, not an outage. If you run it on your own file, or on a well-known one, paste the output in the comments. I'm curious how many files in the wild pass clean. I write about SEO and AI visibility for service businesses at Contento Solutions .",
+            "url": "https://dev.to/lucasfernandezdiaz/an-llmstxt-checker-in-50-lines-of-python-lint-the-file-against-the-spec-1j19",
+            "source": "DEV Community",
+            "category": "intelligence_artificielle",
+            "tags": [
+                "developpement",
+                "llm",
+                "programmation",
+                "python",
+                "web",
+                "windows"
+            ],
+            "published_at": "2026-12-24T13:00:00+00:00",
+            "collected_at": "2026-12-24T13:00:40.237260+00:00"
+        },
+        {
+            "id": "8b287e44e26291a3ff38785f9ce68723367bff924a3a86e8ec4b332b6abda39d",
+            "title": "Do MLB Playoff Games Run Longer? Timing All 2,469 Games of 2026 in Python",
+            "description": "Playoff baseball feels slower. Is it? MLB's free Stats API lists the length of every game, so you can check a whole season with the Python standard library and no API key. The script import json from collections import defaultdict from statistics import mean from urllib . request import urlopen BASE = \"https://statsapi.mlb.com/api/v1/schedule?sportId=1&hydrate=gameInfo\" FIELDS = \"&fields=dates,games,gamePk,gameType,status,codedGameState,gameInfo,gameDurationMinutes\" MONTHS = [ ( \"03-01\" , \"04-30\" ) , ( \"05-01\" , \"05-31\" ) , ( \"06-01\" , \"06-30\" ) , ( \"07-01\" , \"07-31\" ) , ( \"08-01\" , \"08-31\" ) , ( \"09-01\" , \"11-10\" ) ] ROUNDS = { \"R\" : \"Regular season\" , \"F\" : \"Wild Card Series\" , \"D\" : \"Division Series\" , \"L\" : \"Championship Series\" , \"W\" : \"World Series\" } games = { } for start , end in MONTHS : url = f \"{BASE}&gameTypes=R,F,D,L,W&startDate=2026-{start}&endDate=2026-{end}{FIELDS}\" for day in json . load ( urlopen ( url , timeout = 60 ) ) [ \"dates\" ] : for g in day [ \"games\" ] : minutes = g . get ( \"gameInfo\" , { } ) . get ( \"gameDurationMinutes\" ) if g [ \"status\" ] [ \"codedGameState\" ] == \"F\" and minutes : games [ g [ \"gamePk\" ] ] = ( g [ \"gameType\" ] , minutes ) # one row per game id times = defaultdict ( list ) for kind , minutes in games . values ( ) : times [ ROUNDS [ kind ] ] . append ( minutes ) if kind != \"R\" : times [ \"All postseason\" ] . append ( minutes ) for name in [ * ROUNDS . values ( ) , \"All postseason\" ] : m = times [ name ] avg = round ( mean ( m ) ) print ( f \"{name:20} {len(m):5} games {avg // 60}:{avg % 60:02d} longest {max(m) // 60}:{max(m) % 60:02d}\" ) The first and last months are longer windows, because the season starts in March and the World Series ends around the start of November. The result Regular season 2429 games 2:45 longest 4:23 Wild Card Series 9 games 2:54 longest 3:13 Division Series 16 games 3:04 longest 3:39 Championship Series 10 games 2:56 longest 3:21 World Series 5 games 3:26 longest 4:20 All postseason 40 games 3:02 longest 4:20 Yes: the average postseason game took 3:02, against 2:45 in the regular season. That is 17 minutes more. The World Series was slowest at 3:26, but that is five games, and one of them went 12 innings and lasted 4:20. Three things that can trip you up Count game IDs, not rows. A suspended game shows up on two dates. Storing results by gamePk keeps it as one game. Check the status. Postponed games stay in the schedule. codedGameState == \"F\" keeps only finished ones. Extra innings are included. For nine-inning games only, our count was 3:00 in the postseason and 2:42 in the regular season, so the gap is not just extra innings. The fields parameter matters too. Without it, each month returns far more data than you need. I ran this for ChorusWire . The guides that use it cover how the MLB playoffs work, round by round and how long a baseball game lasts by team and park . Whether 2027 starts on time is another question: see what the MLB lockout stops . Drafted with AI assistance; the code was run and the numbers were checked against our published pages.",
+            "url": "https://dev.to/choruswire/do-mlb-playoff-games-run-longer-timing-all-2469-games-of-2026-in-python-576j",
+            "source": "DEV Community",
+            "category": "developpement",
+            "tags": [
+                "developpement",
+                "programmation",
+                "python",
+                "web",
+                "windows"
+            ],
+            "published_at": "2026-12-24T13:00:00+00:00",
+            "collected_at": "2026-12-24T13:00:40.237698+00:00"
+        },
+        {
+            "id": "3ab87daa4b3e52e3d339a432ec26ec4b6270cd5d5f75962c11dc1865f085e7e0",
+            "title": "Geo Rules in Next.js With Edge Headers, and Why They Should Fail Open",
+            "description": "Location rules show up in a lot of Next.js apps: a checkout that is not offered in some countries, a regional pricing page, a banner that only certain visitors should see. The data is right there in request headers. The tricky part is what happens when it is missing, wrong or arrives from a VPN. This post shows where location comes from in current Next.js, how to keep the rule itself testable, and why a geo rule should almost always fail open. Where location comes from now Two changes matter if you learned this a while ago. First, Next.js 15 removed request.geo and request.ip from NextRequest . The upgrade guide explains that these values \"are provided by your hosting provider\", and points Vercel users to geolocation() and ipAddress() from @vercel/functions . Second, Next.js 16 renamed the middleware file convention to proxy . The docs say middleware is deprecated, the file is now proxy.ts , the exported function is proxy , and Proxy runs on the Node.js runtime by default. There is a codemod: npx @next/codemod@canary middleware-to-proxy . On Vercel, location arrives as request headers such as x-vercel-ip-country , x-vercel-ip-country-region , x-vercel-ip-city and x-vercel-ip-timezone . geolocation(request) reads them for you. Other hosts and CDNs use their own headers, so keep the header reading in one place. Step 1: keep the rule pure Put the decision in a plain function that knows nothing about Next.js. It takes a country and a path, and returns what to do: // geo-policy.js: pure decision logic, easy to unit test const RESTRICTED = new Set ( [ \"ZZ\" ] ) ; // countries where a feature is not offered (by licence, law or choice) export function geoDecision ( { country , pathname } ) { if ( ! pathname . startsWith ( \"/checkout\" ) ) return { action : \"next\" } ; if ( ! country ) return { action : \"next\" , note : \"no country: fail open\" } ; if ( RESTRICTED . has ( country ) ) return { action : \"rewrite\" , to : \"/not-available\" } ; return { action : \"next\" } ; } ( ZZ is a placeholder. ISO 3166 leaves it user assigned, so it will never collide with a real country.) Step 2: wire it into proxy.ts // proxy.ts import { NextResponse } from \"next/server\" ; import type { NextRequest } from \"next/server\" ; import { geolocation } from \"@vercel/functions\" ; import { geoDecision } from \"./geo-policy\" ; export function proxy ( request : NextRequest ) { const { country } = geolocation ( request ) ; const decision = geoDecision ( { country , pathname : request . nextUrl . pathname } ) ; if ( decision . action === \"rewrite\" ) { return NextResponse . rewrite ( new URL ( decision . to , request . url ) ) ; } return NextResponse . next ( ) ; } export const config = { matcher : [ \"/checkout/:path*\" ] , } ; The matcher keeps Proxy off every other route. The Next.js docs warn that without a matcher, Proxy runs on every request, including static files and images. Using rewrite rather than redirect keeps the URL the same and shows a friendly page explaining why the feature is unavailable, instead of bouncing the user somewhere confusing. Step 3: test the rule, including missing data Because the rule is pure, you can test it with plain Request objects and the real geolocation() helper: import { geolocation } from \"@vercel/functions\" ; import { geoDecision } from \"./geo-policy.js\" ; function check ( name , headers , pathname ) { const req = new Request ( `https://example.test${pathname}` , { headers } ) ; const { country } = geolocation ( req ) ; console . log ( name . padEnd ( 28 ) , JSON . stringify ( geoDecision ( { country , pathname } ) ) ) ; } check ( \"allowed country\" , { \"x-vercel-ip-country\" : \"PK\" } , \"/checkout\" ) ; check ( \"restricted country\" , { \"x-vercel-ip-country\" : \"ZZ\" } , \"/checkout\" ) ; check ( \"no geo header (local dev)\" , { } , \"/checkout\" ) ; check ( \"not a checkout page\" , { \"x-vercel-ip-country\" : \"ZZ\" } , \"/blog\" ) ; Output (Node 22, @vercel/functions 3.12.1): allowed country {\"action\":\"next\"} restricted country {\"action\":\"rewrite\",\"to\":\"/not-available\"} no geo header (local dev) {\"action\":\"next\",\"note\":\"no country: fail open\"} not a checkout page {\"action\":\"next\"} The third case is the one that bites people: in local development and on many non Vercel hosts, the header simply is not there. Why fail open? \"Fail open\" means: when you do not know the country, let the request through. It feels backwards for a restriction, so here are the reasons. Missing data is normal. Local dev, preview environments, some proxies and some hosts never send the header. Wrong data is normal. Mobile carriers, VPNs, privacy relays and stale databases all put people in the wrong country. Failing closed punishes the wrong people. Someone determined to bypass your rule will use a VPN anyway. The people stuck behind a closed default are honest users with unusual networks. Errors become outages. If header parsing breaks after a platform change, a fail closed rule takes your checkout down for everyone. Fail closed only when the law genuinely requires you to prevent access and you have a stronger signal than IP location to back it up, such as a verified billing address. Even then, show a clear message and a contact route. Practical tips Log the country you saw next to each geo decision, so you can explain support tickets. Let users override soft rules. A currency or language picker beats any geo guess. Treat x-vercel-ip-city and coordinates as rough. They describe the IP address, not the person. Keep header reading in one module. If you move hosts, you change one file. Do not put secrets or entitlements behind geo checks alone. Check permissions on the server for the actual action, too. Wrapping up In Next.js 16, location rules live in proxy.ts , location data comes from your host's headers, and the safest default when that data is missing is to let the request through. Keep the rule pure, test the missing data case, and save hard blocks for situations that truly need them. Do you run geo rules in your Next.js app? How do you handle visitors on VPNs? Tell me in the comments. Next in the series: how a request actually reaches your server, and why your server so often sees a CDN's IP. This post was drafted with AI assistance and reviewed by the author before publishing. Further reading Next.js: proxy.js file convention Next.js: upgrading to version 15 Vercel: request headers",
+            "url": "https://dev.to/iplogs/geo-rules-in-nextjs-with-edge-headers-and-why-they-should-fail-open-4l1p",
+            "source": "DEV Community",
+            "category": "developpement",
+            "tags": [
+                "developpement",
+                "ios",
+                "javascript",
+                "programmation",
+                "web"
+            ],
+            "published_at": "2026-12-24T13:00:00+00:00",
+            "collected_at": "2026-12-24T13:00:40.238523+00:00"
+        },
+        {
+            "id": "a327081ac0752faf74e9db2091f22edd97a81b4c5e478386976e47942fe38071",
+            "title": "Automated WCAG 2.2 testing: what it catches and what it misses, on 142 known barriers",
+            "description": "Automated accessibility checkers are quick, cheap and easy to put in a pipeline. They also give a clean report for pages that some people cannot use. So how much do they catch? The UK's Government Digital Service (GDS) published a good way to find out: a set of 142 small test pages , each with one known barrier. We ran our checker on all of them and scored every page by hand. It found 40 of 142, or 28%. The checker uses axe-core, the open-source engine behind many accessibility tools. Automation is worth having. It is not the whole test. What was found, by topic A barrier counts as found only when a rule reported that exact barrier, as a failure or as an item for a person to review. Topic Found Examples of what was missed Lists 3 of 4 A list typed as plain lines Headings 3 of 4 Bold text used instead of a heading Buttons 3 of 4 An image button with a useless alt text Page title 2 of 3 A title that does not describe the page Colour and contrast 4 of 6 Colour as the only signal; invisible focus Language 4 of 9 The wrong language declared Forms 7 of 19 Errors not identified; hints not linked to their field Images 2 of 10 An alt text that says the wrong thing Tables 2 of 11 Missing caption; layout tables Links 3 of 20 \"Click here\"; the same text going to different pages Keyboard 1 of 16 Keyboard traps; menus and dialogs that ignore the keyboard Everything else 6 of 36 Plain language, reading order, zoomed text The pattern is clear. A script can see that something is missing : no alt attribute, no label, no page title, too little contrast. It cannot judge whether what is there is right , and it does not use the page the way a person does. A photo of a cat with alt=\"dog\" passes. Not all 142 are WCAG failures. Some are good practice, such as avoiding italics in long passages. So 28% is the share of this set, not \"the share of WCAG that can be automated\". Rules change over time GDS ran the same pages through 13 tools in 2017. The axe-core of that time found 43, slightly more than we did. Both found 36 of the same barriers. The difference is mostly a change in the rules: Only the 2017 run (7): for example duplicate ids, whose success criterion (4.1.1 Parsing) was removed in WCAG 2.2, and a placeholder used as the only label, which now counts as a name. Only our run (4): a missing H1, an empty table header, a decorative image with an alt text, and click targets that are too small, which is criterion 2.5.8, new in WCAG 2.2. A lower count from a newer version is not always a worse tool. It also means that a report should say which WCAG version it tested. Do it yourself, for free One page: the axe DevTools and WAVE browser extensions show problems on the page itself. Lighthouse, in Chrome's DevTools, has an accessibility section that runs a subset of the axe rules. From the command line: axe CLI needs Node.js and Chrome: npm install -g @axe-core/cli browser-driver-manager npx browser-driver-manager install chrome axe https://example.com --tags wcag2a,wcag2aa,wcag21a,wcag21aa,wcag22aa --save report.json Name the tags yourself, wcag22aa included, so that you know which standard the report covers. Then the part no tool does. For your main templates and your most important form, about 20 minutes each: Put the mouse away. Tab through the page. Can you see where you are, reach everything, open and close each menu and dialog, and get out again? Zoom to 200% and 400%. Is anything cut off or on top of something else? Submit the form empty. Does the page say in text which field is wrong and how to fix it? Read only the links and headings. Do they make sense without the text around them? Read the alt texts next to their images. Do they say what the image is there for? Use a screen reader for one full task: NVDA is free on Windows, VoiceOver is built into macOS and iOS. Compare that list with the table: it covers many of the topics where automation found least. Checking many pages The 142 pages were checked with our Accessibility Checker , a hosted tool that opens each page of a list or a whole site in a real browser and runs axe-core. For each failing element it gives the selector, the WCAG criterion and a fix, and it keeps \"a person must look at this\" apart from real failures. It costs $0.0005 per run plus $0.0025 per page. The full set took about 10 minutes on a quarter of a CPU core, at one request per second. For one page, use a free extension; you do not need us. The short version Run automated checks on every template and every release. They find real barriers in seconds. Do not read \"0 issues\" as \"accessible\" or \"compliant\". On this set, automation was silent on 102 of 142 known barriers. Spend the time you save on the keyboard, forms and wording, where scripts see the least. How we scored: by hand, by us, on one run in December 2026, WCAG 2.2 AA plus best-practice rules. Six cases point to separate example pages, and we checked those pages. The GDS test pages are published under the MIT licence.",
+            "url": "https://dev.to/orelane/automated-wcag-22-testing-what-it-catches-and-what-it-misses-on-142-known-barriers-i1i",
+            "source": "DEV Community",
+            "category": "hardware",
+            "tags": [
+                "developpement",
+                "git",
+                "ios",
+                "javascript",
+                "macos",
+                "programmation",
+                "web",
+                "windows"
+            ],
+            "published_at": "2026-12-24T13:00:00+00:00",
+            "collected_at": "2026-12-24T13:00:40.239048+00:00"
+        },
+        {
+            "id": "4e593065015efe55c90f8950d531bde2023a7b5691619a4995efb17cd71731d5",
+            "title": "Why Google isn't indexing your page, and how an agent can check",
+            "description": "\"Google isn't indexing my page\" is not one problem. It can mean Google has never seen the address, has seen it and not fetched it, fetched it and passed, or was told to stay out. Each needs a different fix, so find out which one you have first. Start with the status, not a guess Open Search Console and paste the address into URL Inspection . Then match what you see: Status What it means What to do URL is unknown to Google Not discovered yet Link to it and list it in your sitemap Discovered - currently not indexed Known, not crawled yet Add internal links and wait Crawled - currently not indexed Fetched, not added Improve the page and link to it URL marked 'noindex' You told Google to skip it Remove the tag or header if that was a mistake URL blocked by robots.txt Google may not crawl it Allow it if you want it in search Not found (404) or Soft 404 Missing, or looks missing Restore it or redirect it Duplicate, Google chose different canonical than user Google prefers another address Compare the two pages Alternate page with proper canonical tag Points to the main version Usually nothing Page with redirect The destination gets indexed Usually nothing A new page can take a week or so to be crawled. Give it that before changing things. Three checks from your terminal # Status code and any noindex header curl -sI https://example.com/page | grep -iE \"^HTTP|x-robots-tag\" # Robots meta tag curl -s https://example.com/page | grep -ioE '<meta[^>]+name=\"robots\"[^>]*>' # Canonical curl -s https://example.com/page | grep -ioE '<link[^>]+rel=\"canonical\"[^>]*>' You want a 200, no noindex , and a canonical that points at the page itself. These read the HTML your server sends, so tags added by JavaScript won't show. The trap: robots.txt plus noindex If you block a page in robots.txt and also add noindex , Google can't crawl the page, so it never sees the noindex . The address can still appear in results. To keep a page out, allow crawling and use noindex . Let an agent do the inspecting The URL Inspection API returns the same facts as fields a program can read: verdict and coverageState : indexed or not, and why robotsTxtState and indexingState : whether something is blocking it pageFetchState : 404, soft 404, server error and so on googleCanonical and userCanonical : whether Google agrees with you lastCrawlTime : whether it has seen your latest change The limit is 2,000 inspections a day per property, which is plenty for most sites. The API reports the indexed version only. To test the live page, use the button in Search Console. In Claude Code you can connect Auditmatic, link your Search Console property and ask: claude mcp add --transport http auditmatic https://auditmatic.app/mcp Inspect these URLs in Search Console. Group them by why they are not indexed. For each group, check my code for the cause and show me a diff. Do not change pages that are excluded on purpose. The last line matters. Admin pages, thank-you pages and duplicates are often excluded for good reason. After the fix Deploy, check the live page with the three commands, then use Request indexing in Search Console. Asking again and again does not speed it up. Inspect the address again a week later. If the status is still \"Crawled - currently not indexed\", the tags are probably fine and the page needs to be worth more: something the others don't have, and links from pages people already visit. I built Auditmatic so these checks run where the code is. Every status is covered in the full guide to pages not indexed .",
+            "url": "https://dev.to/rameshmkumar/why-google-isnt-indexing-your-page-and-how-an-agent-can-check-2e1f",
+            "source": "DEV Community",
+            "category": "web",
+            "tags": [
+                "anthropic",
+                "developpement",
+                "java",
+                "javascript",
+                "programmation",
+                "web"
+            ],
+            "published_at": "2026-12-24T13:00:00+00:00",
+            "collected_at": "2026-12-24T13:00:40.239489+00:00"
+        },
+        {
+            "id": "01b7f28733254eea196ceb8ac3b20367e2f62ced1d5daa5d9c8d05e3c24a3347",
+            "title": "OpenAI CEO Urges US to Create Federal Agency to Regulate AI",
+            "description": "OpenAI CEO Sam Altman calls for a federal agency to oversee and set limits on frontier AI models.",
+            "url": "https://news.bitcoin.com/regulation-and-legal/openai-ceo-urges-us-to-create-federal-agency-to-regulate-ai/",
+            "source": "Bitcoin.com News",
+            "category": "blockchain_web3",
+            "tags": [
+                "bitcoin",
+                "blockchain",
+                "crypto",
+                "openai"
+            ],
+            "published_at": "2026-12-24T13:00:00+00:00",
+            "collected_at": "2026-12-24T13:00:54.235700+00:00"
+        },
+        {
+            "id": "093750741592bb8e53acea630add1509e2736739b081abd4c24ef53e8a58433a",
+            "title": "Solaris gets closer to a final sunset as Oracle ends support for all but one version",
+            "description": "Version 11.4 will become the only one to get updates as of January, but Big Red is close to delivering a 100th set of fixes",
+            "url": "https://www.theregister.com/os-platforms/2026/12/24/solaris-gets-closer-to-a-final-sunset-as-oracle-ends-support-for-all-but-one-version/5316873",
+            "source": "The Register",
+            "category": "technologie",
+            "tags": [
+                "entreprise",
+                "informatique",
+                "technologie"
+            ],
+            "published_at": "2026-12-24T12:39:00+00:00",
+            "collected_at": "2026-12-24T13:00:38.987239+00:00"
+        },
+        {
+            "id": "06498c5f43186a01bb8844a9f2dde11720801d986470b887d6dd6afb72b98b48",
+            "title": "CISA Orders Urgent Fixes for Two Quantum CatDV Zero-Days",
+            "description": "The vulnerabilities could allow attackers to create administrator accounts and use them to access the application. The post CISA Orders Urgent Fixes for Two Quantum CatDV Zero-Days appeared first on SecurityWeek .",
+            "url": "https://www.securityweek.com/cisa-orders-urgent-fixes-for-two-quantum-catdv-zero-days/",
+            "source": "SecurityWeek",
+            "category": "cybersecurite",
+            "tags": [
+                "cybersecurite",
+                "security",
+                "vulnerabilites",
+                "zero_day"
+            ],
+            "published_at": "2026-12-24T12:34:14+00:00",
+            "collected_at": "2026-12-24T13:00:37.384104+00:00"
+        },
+        {
+            "id": "05c10110beef5b9084c68a39945ba21bb606a2d2c29a7ef8af0469249d41583c",
+            "title": "Export control loophole lets Chinese firms rent AI GPUs inside the US — ex-White House official warns Northern Virginia could become a Chinese AI hub",
+            "description": "Although we haven't seen evidence of this happening, it's still not impossible for a Chinese AI company to use multiple techniques to use AI compute in American data centers.",
+            "url": "https://www.tomshardware.com/tech-industry/policy/export-control-loophole-lets-chinese-firms-rent-ai-gpus-inside-the-us-ex-white-house-official-warns-northern-virginia-could-become-a-chinese-ai-hub",
+            "source": "Tom's Hardware",
+            "category": "hardware",
+            "tags": [
+                "cpu",
+                "gpu",
+                "hardware",
+                "pc"
+            ],
+            "published_at": "2026-12-24T12:30:00+00:00",
+            "collected_at": "2026-12-24T13:00:41.963427+00:00"
+        },
+        {
+            "id": "8b3267b39a54f637824b12a4f735d4ac788c77adeee7f9bc1a0acbf1cd5d2a83",
+            "title": "Three Movable Type Vulnerabilities Exploited in Attacks",
+            "description": "The vulnerabilities allow attackers to execute OS commands and obtain sensitive information. The post Three Movable Type Vulnerabilities Exploited in Attacks appeared first on SecurityWeek .",
+            "url": "https://www.securityweek.com/three-movable-type-vulnerabilities-exploited-in-attacks/",
+            "source": "SecurityWeek",
+            "category": "cybersecurite",
+            "tags": [
+                "cybersecurite",
+                "security",
+                "vulnerabilites"
+            ],
+            "published_at": "2026-12-24T12:25:47+00:00",
+            "collected_at": "2026-12-24T13:00:37.384175+00:00"
+        },
+        {
+            "id": "9e617e06c644f87c25256af2e11c79952e4fdba6b842d1e8074f0562c4179f9a",
+            "title": "ScyllaDB Cloud Breach Exposes Customer Data and Source Code",
+            "description": "A threat actor exploited a zero-day vulnerability and gained access to ScyllaDB’s development, CI/CD, and production environments. The post ScyllaDB Cloud Breach Exposes Customer Data and Source Code appeared first on SecurityWeek .",
+            "url": "https://www.securityweek.com/scylladb-cloud-breach-exposes-customer-data-and-source-code/",
+            "source": "SecurityWeek",
+            "category": "cybersecurite",
+            "tags": [
+                "cybersecurite",
+                "security",
+                "vulnerabilites",
+                "zero_day"
+            ],
+            "published_at": "2026-12-24T12:19:04+00:00",
+            "collected_at": "2026-12-24T13:00:37.384253+00:00"
+        },
+        {
+            "id": "771bc689e3390b821d3b1244678c0f24de13ffb9bfd6838f50f3864b106838a2",
+            "title": "We made some big predictions for 2026 in spaceflight. How did we do?",
+            "description": "We're still waiting on 14 of the 20 things we thought might happen in 2026.",
+            "url": "https://arstechnica.com/space/2026/12/we-made-some-big-predictions-for-2026-in-spaceflight-how-did-we-do/",
+            "source": "Ars Technica",
+            "category": "technologie",
+            "tags": [
+                "informatique",
+                "innovation",
+                "technologie"
+            ],
+            "published_at": "2026-12-24T12:00:10+00:00",
+            "collected_at": "2026-12-24T13:00:37.697722+00:00"
+        },
+        {
+            "id": "aaa909c9df1f320c0ec7b9aecb290791532569ab2555e1e83de320d7e3994e34",
+            "title": "Utility sues 14 landowners to force high-voltage power line for Meta's $50 billion Hyperion AI data center — Entergy initially offered farmers less than $2,000 for power lines",
+            "description": "Entergy has sued 14 owners of land in Lincoln Parish, 50 miles from Meta's north Louisiana Hyperion data center, in an attempt to force through the building of a high-voltage transmission line to power it.",
+            "url": "https://www.tomshardware.com/tech-industry/data-centers/utility-sues-14-landowners-to-power-metas-usd50-billion-hyperion-ai-data-center-entergy-initially-offered-farmers-less-than-usd2-000-for-power-lines",
+            "source": "Tom's Hardware",
+            "category": "hardware",
+            "tags": [
+                "cpu",
+                "gpu",
+                "hardware",
+                "pc"
+            ],
+            "published_at": "2026-12-24T12:00:00+00:00",
+            "collected_at": "2026-12-24T13:00:41.963531+00:00"
+        },
+        {
+            "id": "ee1928b9e0bb6ead5fc6325dccae62ed8eaf17749c8cae934a2cf616dae2ea74",
+            "title": "Futhark 1.0 released",
+            "description": "Comments",
+            "url": "https://futhark-lang.org/blog/2026-12-24-futhark-1.0-released.html",
+            "source": "Lobsters",
+            "category": "developpement",
+            "tags": [
+                "developpement",
+                "open-source",
+                "programmation"
+            ],
+            "published_at": "2026-12-24T11:49:05+00:00",
+            "collected_at": "2026-12-24T13:00:40.066261+00:00"
+        },
+        {
+            "id": "c0ab69096ab776de4c74cd2c2b30c539859386e349a457b9ea58fa8e570bfea3",
+            "title": "Meta Glasses Banned in the Netherlands",
+            "description": "Comments",
+            "url": "https://uitspraken.rechtspraak.nl/details?id=ECLI:NL:RBAMS:2026:12602",
+            "source": "Hacker News",
+            "category": "developpement",
+            "tags": [
+                "open-source",
+                "programmation",
+                "startup"
+            ],
+            "published_at": "2026-12-24T11:45:46+00:00",
+            "collected_at": "2026-12-24T13:00:39.972588+00:00"
+        },
+        {
+            "id": "abb76af518b8a46fdc2ab68f78f0313ca10d8d91292cd4f64722d0d3e4a86be6",
+            "title": "Judge Bans Meta Glasses Effective Immediately in the Netherlands",
+            "description": "Comments",
+            "url": "https://www.thefirewall.eu/en/articles/offlimits-en-the-firewall-winnen-kort-geding-rechter-verbiedt-meta-bril-per-direct",
+            "source": "Hacker News",
+            "category": "developpement",
+            "tags": [
+                "open-source",
+                "programmation",
+                "startup"
+            ],
+            "published_at": "2026-12-24T11:35:41+00:00",
+            "collected_at": "2026-12-24T13:00:39.972531+00:00"
+        },
+        {
+            "id": "74d95ebd22ea0be1c9beb11ba308f3e25f31cac253d35b25afe852831328a4ea",
+            "title": "Database theory in Lean · DBLib",
+            "description": "Comments",
+            "url": "https://databasetheory.github.io/DBLib/",
+            "source": "Lobsters",
+            "category": "developpement",
+            "tags": [
+                "developpement",
+                "open-source",
+                "programmation"
+            ],
+            "published_at": "2026-12-24T11:33:44+00:00",
+            "collected_at": "2026-12-24T13:00:40.067972+00:00"
+        },
+        {
+            "id": "fd9eeb21f7a3e12f1fad1555eb66eeac5b8bd9b22e88f3e78ba01027ac3f2cd9",
+            "title": "Jensen Huang says Nvidia will now be a frontier AI model company",
+            "description": "Comments",
+            "url": "https://vectorwire.ai/article/jensen-huang-says-nvidia-will-now-be-a-frontier-ai-model-company-9abdda",
+            "source": "Hacker News",
+            "category": "developpement",
+            "tags": [
+                "nvidia",
+                "open-source",
+                "programmation",
+                "startup"
+            ],
+            "published_at": "2026-12-24T11:33:09+00:00",
+            "collected_at": "2026-12-24T13:00:39.972640+00:00"
+        },
+        {
+            "id": "2f64f851c5649ec3de27e5796d14713865851f330b7030c51151642bff009fda",
+            "title": "The Scene web-series",
+            "description": "Comments",
+            "url": "https://archive.org/details/the_scene_season_1",
+            "source": "Lobsters",
+            "category": "developpement",
+            "tags": [
+                "developpement",
+                "open-source",
+                "programmation"
+            ],
+            "published_at": "2026-12-24T11:33:08+00:00",
+            "collected_at": "2026-12-24T13:00:40.067845+00:00"
+        },
+        {
+            "id": "c4b180a9ce7b52ef39d047d1faba4e048b379a05115549035a3b12fbeaf48725",
+            "title": "Open-source 'NoModem' turns an $8 Wi-Fi radio into a 4G LTE radio — no modem or SIM card needed, passes 24 of 24 lab tests",
+            "description": "NoModem repurposes an ESP32-S3's Wi-Fi radio as a software-defined 4G LTE radio with nothing more than a SoftSIM file. It successfully connected 24 of 24 times in tests, though the developer warns that transmitting on licensed spectrum outside a lab is illegal.",
+            "url": "https://www.tomshardware.com/raspberry-pi/open-source-nomodem-turns-an-usd8-wi-fi-radio-into-a-4g-lte-radio-no-modem-or-sim-card-needed-passes-24-of-24-lab-tests",
+            "source": "Tom's Hardware",
+            "category": "hardware",
+            "tags": [
+                "cpu",
+                "gpu",
+                "hardware",
+                "pc",
+                "wifi"
+            ],
+            "published_at": "2026-12-24T11:30:00+00:00",
+            "collected_at": "2026-12-24T13:00:41.963629+00:00"
+        },
+        {
+            "id": "47c8381f149827fe801091be650151c5ec12bd8fa8a060bfbaaaf32e242d5c69",
+            "title": "Sale of Meta glasses banned in the Netherlands",
+            "description": "Comments",
+            "url": "https://www.rechtspraak.nl/organisatie-en-contact/organisatie/rechtbanken/rechtbank-amsterdam/nieuws/2027/12/verkoop-meta-bril-in-nederland-verboden",
+            "source": "Hacker News",
+            "category": "developpement",
+            "tags": [
+                "open-source",
+                "programmation",
+                "startup"
+            ],
+            "published_at": "2026-12-24T11:28:35+00:00",
+            "collected_at": "2026-12-24T13:00:39.973437+00:00"
+        },
+        {
+            "id": "cd3ab7a2324ceb2c0fff691a000196a4956cca057467ecb50451cfb8624f7738",
+            "title": "Dutch court orders Meta to halt sales of smart glasses in the Netherlands",
+            "description": "Comments",
+            "url": "https://www.reuters.com/world/dutch-court-orders-meta-halt-sales-smart-glasses-netherlands-2026-12-24/",
+            "source": "Hacker News",
+            "category": "developpement",
+            "tags": [
+                "open-source",
+                "programmation",
+                "startup"
+            ],
+            "published_at": "2026-12-24T11:23:22+00:00",
+            "collected_at": "2026-12-24T13:00:39.972959+00:00"
+        },
+        {
+            "id": "b708e7498a022e110c3c3352bb207a284c9396c77c77538e991a5c3ca0f65ff6",
+            "title": "The rules of the internet are made by people who show up. You should show up",
+            "description": "The governance community is welcoming, engaging, and wants your help",
+            "url": "https://www.theregister.com/networks/2026/12/24/the-rules-of-the-internet-are-made-by-people-who-show-up-you-should-show-up/5317200",
+            "source": "The Register",
+            "category": "technologie",
+            "tags": [
+                "entreprise",
+                "informatique",
+                "technologie"
+            ],
+            "published_at": "2026-12-24T11:18:00+00:00",
+            "collected_at": "2026-12-24T13:00:38.987305+00:00"
+        },
+        {
+            "id": "ed5093f09a0ab083fbf570e4ef95be3f78e39f462fddcb522264dacb0352a496",
+            "title": "Show HN: I rebuilt 5.3 km of the Berlin Wall in 3D, with its 1984 graffiti",
+            "description": "Comments",
+            "url": "https://mackgrenfell.com/berlin-wall",
+            "source": "Hacker News",
+            "category": "developpement",
+            "tags": [
+                "open-source",
+                "programmation",
+                "startup"
+            ],
+            "published_at": "2026-12-24T11:07:04+00:00",
+            "collected_at": "2026-12-24T13:00:39.972732+00:00"
+        },
+        {
+            "id": "b1f6a74cc91ec74cf7b4fd430774702a8df2be589e1e7d3f5674369e81cacf9f",
+            "title": "How to check if a photo is AI-generated using Google’s free tools",
+            "description": "Identifying AI-generated photos is getting easier, but it's still far from foolproof.",
+            "url": "https://www.androidauthority.com/how-to-check-ai-generated-photos-3747604/",
+            "source": "Android Authority",
+            "category": "mobile",
+            "tags": [
+                "android",
+                "smartphone"
+            ],
+            "published_at": "2026-12-24T11:00:49+00:00",
+            "collected_at": "2026-12-24T13:00:46.966622+00:00"
+        },
+        {
+            "id": "b045c9d59d9cfe4d72dc446d3f929f4259e6cef71ff7190a5e3f7c48e3cb80d3",
+            "title": "Working Nvidia AI servers declared 'destroyed in a fire' smuggled to China as scrap — smugglers reportedly certify stripped hardware as e-waste scrap for a 50% markup",
+            "description": "A new smuggling method has emerged, with Nvidia servers making their way to China.",
+            "url": "https://www.tomshardware.com/tech-industry/data-centers/nvidia-servers-that-were-destroyed-in-a-fire-reportedly-turn-up-in-china-in-great-condition-smugglers-may-have-found-a-way-to-bypass-export-controls",
+            "source": "Tom's Hardware",
+            "category": "hardware",
+            "tags": [
+                "cpu",
+                "gpu",
+                "hardware",
+                "nvidia",
+                "pc"
+            ],
+            "published_at": "2026-12-24T11:00:00+00:00",
+            "collected_at": "2026-12-24T13:00:41.963705+00:00"
+        },
+        {
+            "id": "b988295ed4303d3bf240e4234fd27b7e48aaac55b025df11ff626220e4518c82",
+            "title": "The Year in Bitcoin 2026: From a $97K High to a $40K Quantum Crash",
+            "description": "Bitcoin started 2026 near $87,600, then flirted with $97,000 by the end of January. However, by December, it had bottomed near $40,782, down more than 49% for the year amid an eventful 12 months for the network.",
+            "url": "https://news.bitcoin.com/featured/year-bitcoin-2026-from-97k-high-40k-quantum-crash/",
+            "source": "Bitcoin.com News",
+            "category": "blockchain_web3",
+            "tags": [
+                "bitcoin",
+                "blockchain",
+                "crypto"
+            ],
+            "published_at": "2026-12-24T11:00:00+00:00",
+            "collected_at": "2026-12-24T13:00:54.235800+00:00"
+        },
+        {
+            "id": "149133e2d413c7a46f70c0a3a52f71ccb8dc80fe1bfa21d1c409f8c58945bd31",
+            "title": "Microsoft shares mitigations for unpatched Windows SMB flaw",
+            "description": "Microsoft warned customers of an unpatched flaw in the Server Message Block (SMB) network file-sharing protocol that can let attackers read, modify, or delete shared files without valid credentials. [...]",
+            "url": "https://www.bleepingcomputer.com/news/security/microsoft-shares-mitigations-for-unpatched-windows-smb-flaw/",
+            "source": "BleepingComputer",
+            "category": "cybersecurite",
+            "tags": [
+                "cybersecurite",
+                "malware",
+                "ransomware",
+                "windows"
+            ],
+            "published_at": "2026-12-24T10:50:25+00:00",
+            "collected_at": "2026-12-24T13:00:36.207314+00:00"
+        },
+        {
+            "id": "abeda1985bfc6a88406a6cb83dbc6735800f2ccccb427ffe2b45bc61aa7fe147",
+            "title": "Activision Shares Statement As Call Of Duty Struggles Against Tough Competition",
+            "description": "I COD believe it. Recent figures from analytics company Circana reveal that Call of Duty: Modern Warfare 4 is currently the fifth best-selling game of 2026, trailing GTA 6 , NBA 2K27 , Resident Evil Requiem , and The Legend of Zelda: Ocarina of Time . A few years back, this would have been unheard of. As reported by IGN , Call of Duty has been either the number one or number two best-selling game from 2009 to 2024. However, franchise fatigue and low-quality entries like Modern Warfare 3 and Black Ops 7 have contributed to a downturn in sales. Despite strong critical reception, the latest entry has seemingly struggled to bounce back against strong competition. Read the full article on nintendolife.com",
+            "url": "https://www.nintendolife.com/news/2026/12/activision-shares-statement-as-call-of-duty-struggles-against-tough-competition",
+            "source": "Nintendo Life",
+            "category": "gaming",
+            "tags": [
+                "gaming",
+                "nintendo"
+            ],
+            "published_at": "2026-12-24T10:45:00+00:00",
+            "collected_at": "2026-12-24T13:00:52.861959+00:00"
+        },
+        {
+            "id": "191f46f2f72240092bbb4408a30f4267498f6d7eaeddf1b8bf4a5f7b69c51771",
+            "title": "Exponential Moving Average: Naughty-or-nice behavioral smoothing for optimizing sleigh deliveries",
+            "description": "The next in our series of festive database solutions for Christmas present delivery",
+            "url": "https://www.theregister.com/databases/2026/12/24/exponential-moving-average-naughty-or-nice-behavioral-smoothing-for-optimizing-sleigh-deliveries/5317675",
+            "source": "The Register",
+            "category": "technologie",
+            "tags": [
+                "entreprise",
+                "informatique",
+                "technologie"
+            ],
+            "published_at": "2026-12-24T10:28:00+00:00",
+            "collected_at": "2026-12-24T13:00:38.987364+00:00"
+        },
+        {
+            "id": "a654de4df459ad184f1402a2314daa0b5ce781572db7ed30c5aceed12b391449",
+            "title": "New technology can diagnose four deadly diseases in an hour with little blood",
+            "description": "Comments",
+            "url": "https://conductorshare.nd.edu/news/new-technology-can-diagnose-four-deadly-diseases-in-an-hour/",
+            "source": "Hacker News",
+            "category": "developpement",
+            "tags": [
+                "open-source",
+                "programmation",
+                "startup"
+            ],
+            "published_at": "2026-12-24T10:20:46+00:00",
+            "collected_at": "2026-12-24T13:00:39.972873+00:00"
+        },
+        {
+            "id": "57a3bb1bae7825ca5673b348e0506a232ad2e487db82db03476eecc058cfcdd4",
+            "title": "The AI-pilled are freaking out about recursive self-improvement, but you shouldn't",
+            "description": "Is RSI 'recursive self-improvement' or 'repeated self-serving incitement'?",
+            "url": "https://www.theregister.com/ai-and-ml/2026/12/24/what-is-recursive-self-improvement-rsi/5317844",
+            "source": "The Register",
+            "category": "technologie",
+            "tags": [
+                "entreprise",
+                "informatique",
+                "technologie"
+            ],
+            "published_at": "2026-12-24T10:03:00+00:00",
+            "collected_at": "2026-12-24T13:00:38.987420+00:00"
+        },
+        {
+            "id": "2338275de6a723a0c385fa9163bed97cb92775bdc666b9b57b90068b2ca55dab",
+            "title": "Survey says Google Messages’ potential inbox fix might not go far enough for your needs",
+            "description": "Readers want more order and more options.",
+            "url": "https://www.androidauthority.com/google-messages-inbox-categories-poll-results-3749108/",
+            "source": "Android Authority",
+            "category": "mobile",
+            "tags": [
+                "android",
+                "smartphone"
+            ],
+            "published_at": "2026-12-24T10:00:59+00:00",
+            "collected_at": "2026-12-24T13:00:46.966696+00:00"
+        },
+        {
+            "id": "f40c3b08a6e430e7f68f395caa29da6a2130981c1020f5a50d475f0a551c9135",
+            "title": "I tried the new Android Auto redesign, and you should too. Here’s how to get it",
+            "description": "The old Android Auto UI looks archaic in comparison to the redesign.",
+            "url": "https://www.androidauthority.com/i-tested-new-android-auto-beta-redesign-3748738/",
+            "source": "Android Authority",
+            "category": "mobile",
+            "tags": [
+                "android",
+                "smartphone"
+            ],
+            "published_at": "2026-12-24T10:00:41+00:00",
+            "collected_at": "2026-12-24T13:00:46.966787+00:00"
+        },
+        {
+            "id": "aacc14d8104b77ee54e638455dd7984e481ddf5cc80c8347aaa8476ae992792e",
+            "title": "AI is giving people an extreme case of future shock",
+            "description": "Last August, Louis Hyman, a professor of history at Johns Hopkins University, was at the beach in Ocean City, Maryland, playing with his son. While Hyman rested and enjoyed some quality time, Anthropic’s AI software Claude was toiling away, organizing what would turn out to be a more than 1,600-person conference on AI and the…",
+            "url": "https://www.technologyreview.com/2026/12/24/1151655/book-review-ai-giving-extreme-future-shock/",
+            "source": "MIT Technology Review",
+            "category": "recherche_innovation",
+            "tags": [
+                "anthropic",
+                "innovation",
+                "recherche",
+                "science"
+            ],
+            "published_at": "2026-12-24T10:00:00+00:00",
+            "collected_at": "2026-12-24T13:00:53.565299+00:00"
+        },
+        {
+            "id": "1b7ae7f779631e123a84f23d591c7f763babcf0ba67de549739a9ac842bd9665",
+            "title": "MongoDB warns of critical flaw enabling admin password resets",
+            "description": "MongoDB warned of a critical Ops Manager vulnerability that could let attackers reset the Global Owner account password and gain full admin privileges. [...]",
+            "url": "https://www.bleepingcomputer.com/news/security/critical-mongodb-ops-manager-flaw-lets-hackers-reset-admin-passwords/",
+            "source": "BleepingComputer",
+            "category": "cybersecurite",
+            "tags": [
+                "cybersecurite",
+                "malware",
+                "ransomware"
+            ],
+            "published_at": "2026-12-24T09:49:51+00:00",
+            "collected_at": "2026-12-24T13:00:36.207392+00:00"
+        },
+        {
+            "id": "13db8f99525680b71579b7916b5ab6feee3fca794913b732d678e1c1cc7bfc81",
+            "title": "T-Mobile confirms its app advises against T-Mix if it thinks you’re already on the best plan",
+            "description": "The carrier tells us the T-Life warning isn't new, and explains when you can keep your phone promotions.",
+            "url": "https://www.androidauthority.com/t-mobile-t-mix-t-life-warning-statement-3749745/",
+            "source": "Android Authority",
+            "category": "mobile",
+            "tags": [
+                "android",
+                "smartphone"
+            ],
+            "published_at": "2026-12-24T09:45:05+00:00",
+            "collected_at": "2026-12-24T13:00:46.966931+00:00"
+        },
+        {
+            "id": "ff30322ea8a12a288e51d788b2abe45a2a098848f8782284c131e4dc04de7812",
+            "title": "HPE digs not-so-secret escape tunnel for VMware inmates",
+            "description": "Once a side project for peripheral workloads, VME now has 1.8 million cores and a taste for the main course",
+            "url": "https://www.theregister.com/virtualization/2026/12/24/hpe-digs-not-so-secret-escape-tunnel-for-vmware-inmates/5317345",
+            "source": "The Register",
+            "category": "technologie",
+            "tags": [
+                "entreprise",
+                "informatique",
+                "technologie"
+            ],
+            "published_at": "2026-12-24T09:30:00+00:00",
+            "collected_at": "2026-12-24T13:00:38.987476+00:00"
+        },
+        {
+            "id": "e5f9fc38915cccc74828d77ffedc1bdfc1d33fb5d607ba4a3ceb16896cee2fec",
+            "title": "Nintendo To Acquire New Subsidiary To Strengthen Its Game Development",
+            "description": "PUXtreme. Nintendo has announced its intention to acquire additional shares of PUX Corporation from Morpho Inc. to officially make it a subsidiary. Not heard of PUX Corporation? Don't worry. The two entities joined into a capital alliance back in 2013 after PUX was formed as part of Panasonic's internal venture program. Nintendo initially acquired a 27% stake before upping this to 49.22% in 2023. Read the full article on nintendolife.com",
+            "url": "https://www.nintendolife.com/news/2026/12/nintendo-to-acquire-new-subsidiary-to-strengthen-its-game-development",
+            "source": "Nintendo Life",
+            "category": "gaming",
+            "tags": [
+                "gaming",
+                "nintendo"
+            ],
+            "published_at": "2026-12-24T09:30:00+00:00",
+            "collected_at": "2026-12-24T13:00:52.862072+00:00"
+        },
+        {
+            "id": "512773064f91325065acc40b250154451eaf91d8f8735cedea90553d9fd7d9b0",
+            "title": "Researchers Uncover 40+ Hugging Face Repositories Used to Test Attacks on AI Infrastructure",
+            "description": "Cybersecurity researchers have disclosed details of a coordinated campaign that's abusing Hugging Face repositories to devise various ways to target artificial intelligence (AI) model infrastructure. According to JFrog, the campaign involves more than 40 systematically named repositories featuring malicious pickle payloads, crafted model files, malformed SafeTensors objects, and probes for",
+            "url": "https://thehackernews.com/2026/12/researchers-uncover-40-hugging-face.html",
+            "source": "The Hacker News",
+            "category": "intelligence_artificielle",
+            "tags": [
+                "cybersecurite",
+                "hacking",
+                "intel",
+                "vulnerabilites"
+            ],
+            "published_at": "2026-12-24T09:24:19+00:00",
+            "collected_at": "2026-12-24T13:00:36.340507+00:00"
+        },
+        {
+            "id": "ce0a01345b9eb5a20a05eb29b748ca46cde937c8481ff8979724d34db9a57d5f",
+            "title": "Attackers Exploit 3 Critical Trellix HX Flaws, Including a CVSS 10.0 Command Execution Flaw",
+            "description": "Multiple security vulnerabilities impacting Trellix HX appliances have come under active exploitation, European cybersecurity agencies have warned. The three critical-severity security flaws are listed below - CVE-2026-107101 (CVSS score: 9.2) - An authentication bypass via host header injection vulnerability that could allow an attacker to gain access to protected information.",
+            "url": "https://thehackernews.com/2026/12/attackers-exploit-3-critical-trellix-hx.html",
+            "source": "The Hacker News",
+            "category": "cybersecurite",
+            "tags": [
+                "aws",
+                "cve",
+                "cybersecurite",
+                "hacking",
+                "vulnerabilites"
+            ],
+            "published_at": "2026-12-24T09:24:16+00:00",
+            "collected_at": "2026-12-24T13:00:36.340591+00:00"
+        },
+        {
+            "id": "57a0989869bbdcd4055868a40aab33ce720a4cd83f04772e8d4baaa15f48acc7",
+            "title": "Palo Alto Networks to Acquire Terra Security in Reported $500 Million Deal",
+            "description": "The acquisition will bring Terra’s AI-powered penetration testing and red teaming capabilities to the Cortex platform. The post Palo Alto Networks to Acquire Terra Security in Reported $500 Million Deal appeared first on SecurityWeek .",
+            "url": "https://www.securityweek.com/palo-alto-networks-to-acquire-terra-security-in-reported-500-million-deal/",
+            "source": "SecurityWeek",
+            "category": "cybersecurite",
+            "tags": [
+                "cybersecurite",
+                "security",
+                "vulnerabilites"
+            ],
+            "published_at": "2026-12-24T08:59:53+00:00",
+            "collected_at": "2026-12-24T13:00:37.384346+00:00"
+        },
+        {
+            "id": "574f44b8d8a747feca4dbf3fe0546d250408d7af5235cace15f0a9ecdba5309b",
+            "title": "Lock SSH keys to your laptop by using its Trusted Platform Module",
+            "description": "Comments",
+            "url": "https://mkir.ch/2026-12-23/ssh-keys-with-tpm.html",
+            "source": "Lobsters",
+            "category": "developpement",
+            "tags": [
+                "developpement",
+                "open-source",
+                "programmation",
+                "rust"
+            ],
+            "published_at": "2026-12-24T08:18:22+00:00",
+            "collected_at": "2026-12-24T13:00:40.067260+00:00"
+        },
+        {
+            "id": "f46febfc29e20fc7debbaeb13b9ebf41146215ebd7fd4c82f00766f175145ccf",
+            "title": "Samsung moves SmartThings API access behind paywall",
+            "description": "Comments",
+            "url": "https://community.smartthings.com/t/changes-to-the-smartthings-integration-for-home-assistant-what-s-happening-and-what-you-need-to-do/311942",
+            "source": "Hacker News",
+            "category": "developpement",
+            "tags": [
+                "open-source",
+                "programmation",
+                "startup"
+            ],
+            "published_at": "2026-12-24T08:12:25+00:00",
+            "collected_at": "2026-12-24T13:00:39.972821+00:00"
+        },
+        {
+            "id": "8f60766ba2e6af1545e37a1f911ec6c70c75f28be56f2c1c547c133882ad9f41",
+            "title": "The 24-Hour Clock: What to Do When Your Crypto Gets Hacked",
+            "description": "Crypto stolen? Learn what to do in the first 24 hours after a hack, from securing wallets and reporting theft to freezing funds and pursuing recovery.",
+            "url": "https://news.bitcoin.com/opinion-and-analysis/the-24-hour-clock-what-to-do-when-your-crypto-gets-hacked/",
+            "source": "Bitcoin.com News",
+            "category": "blockchain_web3",
+            "tags": [
+                "bitcoin",
+                "blockchain",
+                "crypto"
+            ],
+            "published_at": "2026-12-24T08:05:00+00:00",
+            "collected_at": "2026-12-24T13:00:54.235868+00:00"
+        },
+        {
+            "id": "549203dcbe2ab8b3095edce1db51873831d5be954e7a48efb4d606e42e08aac3",
+            "title": "'Twas The Night Before Tom's Christmas 2026",
+            "description": "Enjoy the 2026 holiday poem from the editors of Tom's Hardware.",
+            "url": "https://www.tomshardware.com/tech-industry/twas-the-night-before-toms-christmas-2026",
+            "source": "Tom's Hardware",
+            "category": "hardware",
+            "tags": [
+                "cpu",
+                "gpu",
+                "hardware",
+                "pc"
+            ],
+            "published_at": "2026-12-24T08:01:00+00:00",
+            "collected_at": "2026-12-24T13:00:41.963777+00:00"
+        },
+        {
+            "id": "0d7b59e2fd21de2de1ec971aeec2f265c975462e46f984543352bf2de4f6b035",
+            "title": "Bitcoin coils in a 'tight triangle' after its plunge from $60,000. Here's what happens next",
+            "description": "",
+            "url": "https://www.coindesk.com/markets/2026/12/24/bitcoin-coils-in-a-tight-triangle-after-its-plunge-from-usd60-000-here-s-what-happens-next",
+            "source": "CoinDesk",
+            "category": "blockchain_web3",
+            "tags": [
+                "bitcoin",
+                "blockchain",
+                "crypto"
+            ],
+            "published_at": "2026-12-24T07:41:12+00:00",
+            "collected_at": "2026-12-24T13:00:54.115359+00:00"
+        },
+        {
+            "id": "0c7f325dee91daf9303a2c35faf2791b61d67c282977a2f417bd5ce360463a7d",
+            "title": "Derek Lowe: A Clinical Trial Nightmare",
+            "description": "Comments",
+            "url": "https://www.science.org/content/blog-post/clinical-trial-nightmare",
+            "source": "Hacker News",
+            "category": "developpement",
+            "tags": [
+                "open-source",
+                "programmation",
+                "startup"
+            ],
+            "published_at": "2026-12-24T07:18:00+00:00",
+            "collected_at": "2026-12-24T13:00:39.973224+00:00"
+        },
+        {
+            "id": "31129c471b86af14dbc2383b13183bac278278219ec1025bff0271fc00da6548",
+            "title": "OneText (YC W23) Is Hiring an Engineering Leader (Remote or SF Bay Area)",
+            "description": "Comments",
+            "url": "https://gist.github.com/bluepnume/2be1e766a043093833e3caed026f569c",
+            "source": "Hacker News",
+            "category": "developpement",
+            "tags": [
+                "open-source",
+                "programmation",
+                "startup"
+            ],
+            "published_at": "2026-12-24T07:01:01+00:00",
+            "collected_at": "2026-12-24T13:00:39.973354+00:00"
+        },
+        {
+            "id": "82f79aabe20fb3b3c938dcca0701365d253a1b7f3fe6c7b4c7ac4923206ff3f4",
+            "title": "Bitcoin’s 5 Worst Trading Days of 2026: Quantum Panic, Fed Fears and Market Meltdowns",
+            "description": "From February’s market meltdown to December’s AI and quantum security panic, here’s what fueled bitcoin’s five steepest single-day declines of 2026.",
+            "url": "https://news.bitcoin.com/featured/bitcoin-worst-trading-days-2026-quantum-panic-fed-fears-market-meltdowns/",
+            "source": "Bitcoin.com News",
+            "category": "blockchain_web3",
+            "tags": [
+                "bitcoin",
+                "blockchain",
+                "crypto"
+            ],
+            "published_at": "2026-12-24T07:00:00+00:00",
+            "collected_at": "2026-12-24T13:00:54.235950+00:00"
+        },
+        {
+            "id": "1d81e82624abee63893b676d1c4affce2779b5756880f793cbdc593370391c80",
+            "title": "Microsoft Warns of Unpatched SMB Flaw That Defeats Signing in Windows 11 and Windows Server",
+            "description": "Windows 11 and Windows Server carry an unpatched flaw in SMB signing, the protection meant to stop file-sharing traffic from being tampered with in transit, Microsoft warned yesterday. An attacker who can intercept a session signed with the AES-GMAC algorithm could forge session traffic and read, change, or delete any files the signed-in user can access, without having an account on the server.",
+            "url": "https://thehackernews.com/2026/12/microsoft-warns-of-unpatched-smb-flaw.html",
+            "source": "The Hacker News",
+            "category": "cybersecurite",
+            "tags": [
+                "cybersecurite",
+                "hacking",
+                "vulnerabilites",
+                "windows"
+            ],
+            "published_at": "2026-12-24T06:32:03+00:00",
+            "collected_at": "2026-12-24T13:00:36.340691+00:00"
+        },
+        {
+            "id": "fa94c3b7c2ee437ea2ab79404ffb63b7914e499d68d7f3a37ca1e3a356411171",
+            "title": "Uniswap Trades $690B, Tops All Crypto Exchanges Except Binance in 2026",
+            "description": "Uniswap processed more than $690 billion in trading volume in 2026, expanding its dominance in decentralized crypto markets.",
+            "url": "https://news.bitcoin.com/defi/uniswap-trades-690b-tops-all-crypto-exchanges-except-binance-2026/",
+            "source": "Bitcoin.com News",
+            "category": "blockchain_web3",
+            "tags": [
+                "bitcoin",
+                "blockchain",
+                "crypto"
+            ],
+            "published_at": "2026-12-24T06:30:00+00:00",
+            "collected_at": "2026-12-24T13:00:54.236011+00:00"
+        },
+        {
+            "id": "6bdec2ca564572cbff77986757488b51807048fc57594eacb721719cf1c92b57",
+            "title": "Open Source Projects Fix 21,000 Issues Reported by Anthropic’s AI Scanner",
+            "description": "Open source maintainers have patched roughly a quarter of the 85,000-plus reports sent by Anthropic’s OSS Scanner since October. The post Open Source Projects Fix 21,000 Issues Reported by Anthropic’s AI Scanner appeared first on SecurityWeek .",
+            "url": "https://www.securityweek.com/open-source-projects-fix-21000-issues-reported-by-anthropics-ai-scanner/",
+            "source": "SecurityWeek",
+            "category": "cybersecurite",
+            "tags": [
+                "anthropic",
+                "cybersecurite",
+                "security",
+                "vulnerabilites"
+            ],
+            "published_at": "2026-12-24T06:29:15+00:00",
+            "collected_at": "2026-12-24T13:00:37.384438+00:00"
+        },
+        {
+            "id": "3b89fe554a9cfe5f36f0b3b80c9a16360a798b93b6b88f0316b0e4a6584c327e",
+            "title": "Experimental crypto projects are ditching decimals to let miners train AI",
+            "description": "",
+            "url": "https://www.coindesk.com/markets/2026/12/24/experimental-crypto-projects-are-ditching-decimals-to-let-miners-train-ai",
+            "source": "CoinDesk",
+            "category": "blockchain_web3",
+            "tags": [
+                "bitcoin",
+                "blockchain",
+                "crypto"
+            ],
+            "published_at": "2026-12-24T06:12:18+00:00",
+            "collected_at": "2026-12-24T13:00:54.115415+00:00"
+        },
+        {
+            "id": "6b2164a3bdad2b5490c7a7b167e89a906038b1f2b0225cef907a9b998234f635",
+            "title": "Neutrino-2: Frontier 26B Reasoning in 4.8 GB",
+            "description": "Comments",
+            "url": "https://www.fermionresearch.com/research/neutrino-2/",
+            "source": "Hacker News",
+            "category": "developpement",
+            "tags": [
+                "open-source",
+                "programmation",
+                "startup"
+            ],
+            "published_at": "2026-12-24T06:01:58+00:00",
+            "collected_at": "2026-12-24T13:00:39.972685+00:00"
+        },
+        {
+            "id": "c5d25b3afadc3a342fb1e2c53caf1ea0f01a536e8f994cb34166dc12e71e02b2",
+            "title": "A proposed bitcoin quantum fix could take more than 1% of small balances in fees",
+            "description": "",
+            "url": "https://www.coindesk.com/tech/2026/12/24/a-proposed-bitcoin-quantum-fix-could-take-more-than-1-of-small-balances-in-fees",
+            "source": "CoinDesk",
+            "category": "blockchain_web3",
+            "tags": [
+                "bitcoin",
+                "blockchain",
+                "crypto"
+            ],
+            "published_at": "2026-12-24T05:59:43+00:00",
+            "collected_at": "2026-12-24T13:00:54.115463+00:00"
+        },
+        {
+            "id": "345cdcb168dd43d053d430519ad95aa035df5fe5f4bf44af0a9e58d9c4702c31",
+            "title": "Hackers Exploit Two Quantum CatDV Zero-Days to Create Admin Accounts and Write Files",
+            "description": "The U.S. Cybersecurity and Infrastructure Security Agency (CISA) on Wednesday added four vulnerabilities impacting Six Apart Movable Type and Quantum CatDV Server to its Known Exploited Vulnerabilities (KEV) catalog, citing evidence of active exploitation. The vulnerabilities are listed below - CVE-2026-156441 (CVSS v3 score: 9.1) - A missing authentication for critical function",
+            "url": "https://thehackernews.com/2026/12/hackers-exploit-two-quantum-catdv-zero.html",
+            "source": "The Hacker News",
+            "category": "cybersecurite",
+            "tags": [
+                "cve",
+                "cybersecurite",
+                "hacking",
+                "vulnerabilites",
+                "zero_day"
+            ],
+            "published_at": "2026-12-24T05:48:28+00:00",
+            "collected_at": "2026-12-24T13:00:36.340789+00:00"
+        },
+        {
+            "id": "cf07a68040e97f04a2ca0397aea1d6c4234139b08949913cebf9cd72f80211ad",
+            "title": "Another Ethereum L2 Falls as Boba Network Pivots to Base",
+            "description": "Boba Network will shut down its Ethereum L2 on Feb. 21, 2027, moving Hybrid Compute technology to Base as Ethereum rollup closures mount.",
+            "url": "https://news.bitcoin.com/crypto-news/another-ethereum-l2-falls-as-boba-network-pivots-to-base/",
+            "source": "Bitcoin.com News",
+            "category": "blockchain_web3",
+            "tags": [
+                "bitcoin",
+                "blockchain",
+                "crypto",
+                "ethereum"
+            ],
+            "published_at": "2026-12-24T05:30:00+00:00",
+            "collected_at": "2026-12-24T13:00:54.236070+00:00"
+        },
+        {
+            "id": "250580ac04ed202f47d499b2ea06b52bf90d265c2f356cfd3b2106d23aa49e06",
+            "title": "SOL Strategies has sold 35% of its Solana tokens since September to keep its lenders paid",
+            "description": "",
+            "url": "https://www.coindesk.com/markets/2026/12/24/sol-strategies-has-sold-35-of-its-solana-tokens-since-september-to-keep-its-lenders-paid",
+            "source": "CoinDesk",
+            "category": "blockchain_web3",
+            "tags": [
+                "bitcoin",
+                "blockchain",
+                "crypto"
+            ],
+            "published_at": "2026-12-24T05:28:15+00:00",
+            "collected_at": "2026-12-24T13:00:54.115509+00:00"
+        },
+        {
+            "id": "1f85f29cb0cbb4fea7568a90b97a1abee93aa41b751e08a48fbf8aa776ee0ffb",
+            "title": "LEGO The Incredibles Disappears From The Switch eShop",
+            "description": "Uh oh. In some not-so-incredible news today, the superhero game LEGO The Incredibles has disappeared from the Switch eShop and other digital storefronts. Normally developers provide a notice before delisting a title, but this one has gone missing with no warning . If the team at TT Games or another party provides an update, we'll let you know. In cases like this, it's often related to licensing. Read the full article on nintendolife.com",
+            "url": "https://www.nintendolife.com/news/2026/12/lego-the-incredibles-disappears-from-the-switch-eshop",
+            "source": "Nintendo Life",
+            "category": "gaming",
+            "tags": [
+                "gaming",
+                "git",
+                "nintendo"
+            ],
+            "published_at": "2026-12-24T04:30:00+00:00",
+            "collected_at": "2026-12-24T13:00:52.862173+00:00"
+        },
+        {
+            "id": "6dbe98b3cbd14ae9623ddc2d108f1ce735c0ef46dbdc09b70ed4ae5613aa4195",
+            "title": "Wall Street Underestimates Bitcoin’s Quantum Options, Strategist Says",
+            "description": "A market strategist believes Wall Street overlooks Bitcoin's ability to adopt quantum-resistant security when investors focus on selloffs.",
+            "url": "https://news.bitcoin.com/featured/wall-street-underestimates-bitcoins-quantum-options-strategist-says/",
+            "source": "Bitcoin.com News",
+            "category": "blockchain_web3",
+            "tags": [
+                "bitcoin",
+                "blockchain",
+                "crypto"
+            ],
+            "published_at": "2026-12-24T04:30:00+00:00",
+            "collected_at": "2026-12-24T13:00:54.236140+00:00"
+        },
         {
             "id": "570e899cf8f69a03b7e258ae452d412839b4c939cb3decc73572b6871b2b7d1a",
             "title": "Google Play's 12-tester rule: what actually breaks your 14 days",
@@ -204,6 +1266,20 @@
             "collected_at": "2026-12-24T04:22:12.862629+00:00"
         },
         {
+            "id": "b03b691feb26839f6d4ab5006e2b4879fe9d681c2e9ca5d6c4f67419aabf50de",
+            "title": "Guide: Got Yourself A New Nintendo Switch 2? Here's What To Do First",
+            "description": "Ahh, new hardware smell. If you've recently come into possession of a new Nintendo Switch 2, first of all, congratulations! You're in for a treat, since the Switch 2 not only has a rapidly growing library of games, but you can also play almost every game from the original Switch, too. But what the heck are you supposed to do first? Well, we've got you covered in our beginner's guide. Read the full article on nintendolife.com",
+            "url": "https://www.nintendolife.com/guides/got-yourself-a-new-nintendo-switch-2-heres-what-to-do-first",
+            "source": "Nintendo Life",
+            "category": "gaming",
+            "tags": [
+                "gaming",
+                "nintendo"
+            ],
+            "published_at": "2026-12-24T04:00:00+00:00",
+            "collected_at": "2026-12-24T13:00:52.862270+00:00"
+        },
+        {
             "id": "0f25dfe54d51d2311869b9b5590cb9b2ab61784b866f942586d7ae3df8a4150b",
             "title": "Robinhood Targets Full Quantum Defense for Its Crypto by End of 2027",
             "description": "Robinhood wants every crypto asset on its platform protected against quantum attacks.",
@@ -261,6 +1337,21 @@
             ],
             "published_at": "2026-12-24T02:13:48+00:00",
             "collected_at": "2026-12-24T04:22:12.752837+00:00"
+        },
+        {
+            "id": "6b0e8c7616e1f897c00fdac3ef92ba177ba1ca159754ace404b52d064af675f7",
+            "title": "Idno 2.0: A community platform for the modern open web",
+            "description": "Comments",
+            "url": "https://werd.io/introducing-idno-2-0/",
+            "source": "Lobsters",
+            "category": "developpement",
+            "tags": [
+                "developpement",
+                "open-source",
+                "programmation"
+            ],
+            "published_at": "2026-12-24T02:10:27+00:00",
+            "collected_at": "2026-12-24T13:00:40.067693+00:00"
         },
         {
             "id": "658a8d685c94b83b27fd0466dfb9abffc7c13529467fa0918229fba36b0126e0",
@@ -3041,6 +4132,21 @@
             "collected_at": "2026-12-23T22:28:00.766052+00:00"
         },
         {
+            "id": "9133e90c49ec8a68acf5113766fc401b7ab3ef59d738bf9a67c757384dc86e10",
+            "title": "A Former Student Tricked Me for a NYT Story About AI. He Missed the Point",
+            "description": "Comments",
+            "url": "https://www.wired.com/story/former-student-tricked-me-for-new-york-times-story-about-ai/",
+            "source": "Hacker News",
+            "category": "developpement",
+            "tags": [
+                "open-source",
+                "programmation",
+                "startup"
+            ],
+            "published_at": "2026-12-23T12:35:09+00:00",
+            "collected_at": "2026-12-24T13:00:39.973398+00:00"
+        },
+        {
             "id": "6777daf430774ae042921c2df30d19489a50bda3ced205e34c4edd1b8df2ea37",
             "title": "The UK Web Archive: continuing our work behind the scenes",
             "description": "Comments",
@@ -4217,6 +5323,21 @@
             "collected_at": "2026-12-23T12:56:34.625279+00:00"
         },
         {
+            "id": "155096e3bd547083dbe6bf8779d82e88733e824475a2df53128214c4b066d692",
+            "title": "Phantom of Heilbronn",
+            "description": "Comments",
+            "url": "https://en.wikipedia.org/wiki/Phantom_of_Heilbronn",
+            "source": "Hacker News",
+            "category": "developpement",
+            "tags": [
+                "open-source",
+                "programmation",
+                "startup"
+            ],
+            "published_at": "2026-12-23T04:22:38+00:00",
+            "collected_at": "2026-12-24T13:00:39.973874+00:00"
+        },
+        {
             "id": "7c380ec60a38c092534b68962926d6f1941b3cd3a67761ecab565b57c9c29ff1",
             "title": "How I Built Open-Source Failure Detection for Bambu Lab Printers",
             "description": "Open-source failure detection that reads the camera already inside the printer and compares it with the G-code. By Aarav Gupta. Portfolio: aaravgupta.me Demo data: the failure score is simulated and the camera frames come from v2thegreat/bambu-timelapse-dataset (CC BY 4.0). The problem A 3D print that comes loose from the plate doesn't stop. The printer keeps pushing plastic into the air until the job ends or somebody walks past. I run a small print farm, so often nobody walks past. My P1S already has a camera. I wanted to use it without adding a second camera or putting a computer next to the printer. The P1 and X1 firmware is signed, so nothing extra runs on the printer itself. What can run is a program on a box that is always on, such as a Home Assistant machine or a home server. That program is Spoolwatch . It is free, it runs on your own network, and the code is MIT licensed. Website and docs: spoolwatch.aaravgupta.me Source: github.com/aaravghub/spoolwatch How it decides a print has failed 1. It checks the picture against the G-code. This is for printers where the plate only moves up and down (P1, X1, P2S, H2D). At the start of a job, while the toolhead moves around levelling the bed, Spoolwatch takes the median of several frames. The toolhead disappears and a clean picture of the empty plate is left. For each later frame it takes every line the printer should have drawn so far, projects it into the camera image, and corrects for how far the plate has dropped. Plastic outside that footprint could be spaghetti. Too little plastic inside it could be a part that came loose. 2. It asks a small image classifier. A MobileNetV3-small model scores each frame for spaghetti on the CPU. The A1 moves its plate back and forth, so the G-code check doesn't work there and the classifier does the job alone. One bad frame isn't enough. It takes several in a row, then Spoolwatch saves the picture and, if you turned pausing on, pauses the print. The numbers, including the bad one I trained only on openly licensed data. On frames the model had never seen: Real failures filmed on another printer: 99.4% caught, no false alarms (312 frames). Webcam photos of failed and good prints: 94.6% caught, 5.9% false alarms (73 frames). Bambu camera frames with real spaghetti pasted in: 79.6% caught, 1.1% false alarms (282 frames). The last line matters most, and it is the weakest. I found no openly licensed footage of real failures on a Bambu camera, so I had to paste some in. One good print with dark, draped shapes also fooled the model in 9 of 48 frames. That is why the classifier only warns by default on printers that have the G-code check. The dashboard The first version was a log file. Now it is a web page that works on a phone: watch every printer's camera, and pause or stop a print look through past prints and the failures it saw set the sensitivity, and see how many of your last prints that setting would have flagged calibrate the camera with a folded sheet of paper, by tapping its corners upload an STL, STEP, OBJ or 3MF file, or paste a MakerWorld link, then slice it and send it to a printer The page has no login, so keep it on your home network or a private VPN and never open it to the internet. Two things Bambu Studio's command line taught me Check the file, not the exit code. With automatic orientation on, the slicer wrote unescaped quotes into a config file inside the 3MF. Spoolwatch repairs that file before it goes any further. Read the G-code to learn what was sliced. The flag that says whether supports were used was misleading, so I look for support features in the G-code itself. What isn't proven yet The detector passes its tests on a simulated printer. The dashboard is connected to my own P1S and A1, shows their cameras, slices for both and has copied files to both. It has not yet watched a complete real print from start to finish, and I haven't seen it catch a real failure on my own machines. Leave pausing off until you have watched it on a few of your own prints. If you have a Bambu printer and a failed print on camera, that footage is the most useful thing you could send. Open an issue on GitHub . How it was made: I directed the project and used Claude, an AI assistant, to write much of the code and to draft this article. Spoolwatch is not affiliated with Bambu Lab. More of my work: aaravgupta.me/work/spoolwatch · LinkedIn: aaravgupta.me/linkedin · GitHub: aaravgupta.me/github",
@@ -4714,6 +5835,21 @@
             ],
             "published_at": "2026-12-23T00:28:03+00:00",
             "collected_at": "2026-12-23T04:15:50.572695+00:00"
+        },
+        {
+            "id": "4751da6548726ed54fc498ce93c60d3648c68574018b9e92d4491d9a077c2119",
+            "title": "ChromaType: Syntax Highlighting Baked into the Font",
+            "description": "Comments",
+            "url": "https://paulirish.github.io/chromatype/",
+            "source": "Hacker News",
+            "category": "developpement",
+            "tags": [
+                "open-source",
+                "programmation",
+                "startup"
+            ],
+            "published_at": "2026-12-23T00:25:44+00:00",
+            "collected_at": "2026-12-24T13:00:39.973477+00:00"
         },
         {
             "id": "c7dd4ddd549965b9a5882bfda33a681dc5a74afb9bec917077e56618292275ce",
@@ -5355,6 +6491,21 @@
             ],
             "published_at": "2026-12-22T22:02:33+00:00",
             "collected_at": "2026-12-23T04:15:50.572739+00:00"
+        },
+        {
+            "id": "43d242dd2f7a3525d96bd1f440027dcdfc25fcb6ed1d0465490613d5b073a033",
+            "title": "Ugly (But Fast) Dot Product",
+            "description": "Comments",
+            "url": "https://fedemagnani.github.io/llm/2026/12/07/ugly-but-fast-dot-product.html",
+            "source": "Hacker News",
+            "category": "developpement",
+            "tags": [
+                "open-source",
+                "programmation",
+                "startup"
+            ],
+            "published_at": "2026-12-22T21:57:43+00:00",
+            "collected_at": "2026-12-24T13:00:39.973182+00:00"
         },
         {
             "id": "80b4f37ccd3f890170deeaf9c04edb0c991ad5095545284c36897b1faa1d435b",
@@ -6032,6 +7183,21 @@
             "collected_at": "2026-12-22T22:40:13.151948+00:00"
         },
         {
+            "id": "d0c38dda57f964d281e530bd4d89420587b7aac147cbdafc38e8c7c2cb4967cd",
+            "title": "New Inkling Interaction Model",
+            "description": "Comments",
+            "url": "https://thinkingmachines.ai/news/inkling-interaction/",
+            "source": "Hacker News",
+            "category": "developpement",
+            "tags": [
+                "open-source",
+                "programmation",
+                "startup"
+            ],
+            "published_at": "2026-12-22T19:03:56+00:00",
+            "collected_at": "2026-12-24T13:00:39.973142+00:00"
+        },
+        {
             "id": "485b3725f878d0a2ea3e616c21dc54c943f5e826eea4820477d087db0ee87d58",
             "title": "The new ChatGPT for Financial Services gets smarter with GPT-6.3 Astra",
             "description": "Explore the new ChatGPT for Financial Services with GPT-6.3 Astra: stronger financial reasoning, improved financial search, company screening tools, and expanded financial data.",
@@ -6606,6 +7772,21 @@
             ],
             "published_at": "2026-12-22T16:53:20+00:00",
             "collected_at": "2026-12-22T22:40:13.065481+00:00"
+        },
+        {
+            "id": "24d35f7ce2cb47e8719d2966493c27d4d7258fbfcdad570caec7e0d82f5899a1",
+            "title": "Beyond the camera bump – An interview with MetaOptics",
+            "description": "Comments",
+            "url": "https://www.metaoptics.sg/news/beyond-the-camera-bump-an-interview-with-metaoptics",
+            "source": "Hacker News",
+            "category": "developpement",
+            "tags": [
+                "open-source",
+                "programmation",
+                "startup"
+            ],
+            "published_at": "2026-12-22T16:51:30+00:00",
+            "collected_at": "2026-12-24T13:00:39.973788+00:00"
         },
         {
             "id": "8b7cf94da25eea61cdad2c9582764c646e5e47b10794bbacbc35bf6f34c6f34b",
@@ -644110,6 +645291,84 @@
             ],
             "published_at": null,
             "collected_at": "2026-12-23T22:27:58.613410+00:00"
+        },
+        {
+            "id": "113c9e09523670583be80edae4975011e01665ec03be17f9b45344a3e3d0f168",
+            "title": "Here are 25 thoughtful digital gifts you can still pick up before Christmas",
+            "description": "The window for getting gifts delivered in time for Christmas is rapidly closing, but not every present needs to be physically placed under the tree. The internet offers plenty of ways to give something thoughtful without paying a ton for expedited shipping or braving the crowds at the mall. For instance, you could surprise someone […]",
+            "url": "https://www.theverge.com/gadgets/1057836/best-digital-gift-ideas-online-cards-subscriptions-2026",
+            "source": "The Verge",
+            "category": "technologie",
+            "tags": [
+                "gadgets",
+                "git",
+                "internet",
+                "technologie"
+            ],
+            "published_at": null,
+            "collected_at": "2026-12-24T13:00:38.146415+00:00"
+        },
+        {
+            "id": "f316dda5f9c36a5ec7af0a7c0b6ece93f865ab059d235914cabd3962e6e79f0e",
+            "title": "Meta ordered to stop selling smart glasses in the Netherlands",
+            "description": "A Dutch court today ordered Meta to halt sales of its smart glasses across the country. The judge found that Meta failed to implement safeguards that would protect the privacy of other people, and that it violates Europe's GDPR regulations while processing footage from the cameras. In addition to immediately stopping sales of the glasses […]",
+            "url": "https://www.theverge.com/tech/1062676/meta-glasses-ban-sales-court-netherlands",
+            "source": "The Verge",
+            "category": "technologie",
+            "tags": [
+                "gadgets",
+                "internet",
+                "rgpd",
+                "technologie"
+            ],
+            "published_at": null,
+            "collected_at": "2026-12-24T13:00:38.146521+00:00"
+        },
+        {
+            "id": "34700f698502ae967394cb0a9a04d1781e24ae99e76f21bebb3fcae4d357b15a",
+            "title": "The night sky is not your server farm",
+            "description": "Everyone hates data centers. Or at least everyone hates having data centers near them. But we all apparently want more and more compute power, so what's the solution? Why not just blast the data centers where no one is living? Put them in orbit. Problem solved. That's what SpaceX plans to do, having recently received […]",
+            "url": "https://www.theverge.com/science/1058124/spacex-orbital-data-centers-starmind-astronomy-night-sky",
+            "source": "The Verge",
+            "category": "technologie",
+            "tags": [
+                "gadgets",
+                "internet",
+                "technologie"
+            ],
+            "published_at": null,
+            "collected_at": "2026-12-24T13:00:38.146609+00:00"
+        },
+        {
+            "id": "84741cb529567be332b566212c5749ca8e218dfb399012f0e306509aee023e43",
+            "title": "The FCC is retroactively banning ‘DJI white-label’ products",
+            "description": "The FCC has followed through on this summer's threats to retroactively ban previously approved products from nine different companies it calls \"DJI white-label entities,\" including Xtra cameras and Skyrover drones. The companies, and other retailers, have 60 days to comply. Xtra and the other companies on the list produce cameras and drones that are, shall […]",
+            "url": "https://www.theverge.com/gadgets/1062644/fcc-dji-white-label-ban",
+            "source": "The Verge",
+            "category": "technologie",
+            "tags": [
+                "gadgets",
+                "internet",
+                "technologie"
+            ],
+            "published_at": null,
+            "collected_at": "2026-12-24T13:00:38.146702+00:00"
+        },
+        {
+            "id": "70b6a6367853d148c51527def43d3a32f78c8695ec27b2787efdfb131885cb73",
+            "title": "OpenAI resumes testing model that wrote poetry and held a wedding",
+            "description": "OpenAI says it is once again testing its experimental EIM-1 model \"under more restrictive conditions.\" The model was previously paused after OpenAI discovered that agents had internet access they weren't supposed to, and had begun composing poetry, proposed marriage, and even named a \"daughter.\" OpenAI now blames some of that behavior on unapproved modifications to […]",
+            "url": "https://www.theverge.com/ai-artificial-intelligence/1062640/openai-eim-1-model-testing-security-incident",
+            "source": "The Verge",
+            "category": "technologie",
+            "tags": [
+                "gadgets",
+                "internet",
+                "openai",
+                "technologie"
+            ],
+            "published_at": null,
+            "collected_at": "2026-12-24T13:00:38.146812+00:00"
         }
     ]
 }
