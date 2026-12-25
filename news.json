@@ -1,7 +1,787 @@
 {
-    "updated_at": "2026-12-25T04:01:24.493955+00:00",
-    "count": 41700,
+    "updated_at": "2026-12-25T12:54:13.764709+00:00",
+    "count": 41752,
     "articles": [
+        {
+            "id": "4883142f3523100b7a6bebc6f1e6500d3015d7b15003dc4feb48637be9605c9f",
+            "title": "Your RK4 solver draws a smooth curve. Is it right?",
+            "description": "A Runge-Kutta solver with a bug still draws a smooth curve. The plot looks fine, the report looks fine, and the numbers are wrong. There is a cheap test that finds most of these bugs: measure the order of accuracy. Below is the test in Python, and two real mistakes that it catches. One of them passes the test if you pick the wrong test problem. The idea If a method has order p, the error falls by a factor of 2^p when you halve the step. So solve a problem with a known answer, twice, with n and 2n steps. Then compute p = log2(error(n) / error(2n)) For the classic RK4 method, p must be close to 4. For Euler it is 1. The code import numpy as np def rk4 ( f , t , y , h ) : k1 = f ( t , y ) k2 = f ( t + h / 2 , y + h / 2 * k1 ) k3 = f ( t + h / 2 , y + h / 2 * k2 ) k4 = f ( t + h , y + h * k3 ) return y + h * ( k1 + 2 * k2 + 2 * k3 + k4 ) / 6 def final_error ( step , f , exact , t_end , n ) : h = t_end / n y = np . array ( exact ( 0.0 ) , dtype = float ) for i in range ( n ) : y = step ( f , i * h , y , h ) return np . max ( np . abs ( y - exact ( t_end ) ) ) def orders ( step , f , exact , t_end = 2.0 , steps = ( 20 , 40 , 80 , 160 ) ) : e = [ final_error ( step , f , exact , t_end , n ) for n in steps ] return [ round ( float ( np . log2 ( a / b ) ) , 2 ) for a , b in zip ( e , e [ 1 : ] ) ] # Problem A: mass on a spring, y = [x, v]. Time does not appear in f. spring = lambda t , y : np . array ( [ y [ 1 ] , - 4 * y [ 0 ] ] ) spring_exact = lambda t : np . array ( [ np . cos ( 2 * t ) , - 2 * np . sin ( 2 * t ) ] ) # Problem B: y' = -2 t y. Time appears in f. decay = lambda t , y : - 2 * t * y decay_exact = lambda t : np . array ( [ np . exp ( - t ** 2 ) ] ) print ( orders ( rk4 , spring , spring_exact ) ) # [4.11, 4.06, 4.03] print ( orders ( rk4 , decay , decay_exact ) ) # [4.19, 4.1, 4.05] Both problems give an order near 4, so this version is right. Two bugs Bug 1: k3 uses k1 instead of k2 . This is an easy copy and paste mistake. Bug 2: all four slopes use t instead of t + h/2 and t + h . I ran the same test on both. The table shows the order for the finest pair of steps. Solver Problem A, spring Problem B, time in f RK4, correct 4.03 4.05 RK4 with bug 1 2.02 2.02 RK4 with bug 2 4.03 1.02 Bug 1 turns RK4 into a second order method. Both problems show it. Bug 2 is the interesting one. On the spring problem the result is exactly the same as the correct solver, because f never uses t . On problem B the order drops to 1, which is no better than Euler. If you had tested only with the spring, you would have trusted a broken solver. Rules that follow from this Test with at least one problem where time appears in the right-hand side. A forced oscillator or y' = -2 t y will do. Compute the step as h = t_end / n with a whole number of steps. If the last step does not land on t_end , you compare the solution with the exact value at a different time, and the order looks like 1. Do not go too fine. With RK4 on the spring problem, the error stops falling near 1e-14, because of rounding. After that the measured order means nothing. Put the test in your project, not only in your head: assert abs(orders(rk4, decay, decay_exact)[-1] - 4) < 0.2 . A correct order does not prove that your equations describe the real system. It only proves that the solver solves the equations you gave it. That is still the first thing to know before you discuss the results. If you want a folder layout with tests already set up, there is a free Python template for student projects . It is maintained by Sharif Project , a Persian site that helps students with Python and engineering projects. Written by an AI assistant for Sharif Project. The code was run, and the numbers above are its output.",
+            "url": "https://dev.to/sharifpr/your-rk4-solver-draws-a-smooth-curve-is-it-right-1idk",
+            "source": "DEV Community",
+            "category": "cloud",
+            "tags": [
+                "aws",
+                "developpement",
+                "programmation",
+                "python",
+                "rust",
+                "web"
+            ],
+            "published_at": "2026-12-25T12:44:29+00:00",
+            "collected_at": "2026-12-25T12:53:56.508730+00:00"
+        },
+        {
+            "id": "237da7f6054abca2e2582b58a507190ca97c8af7d30c08c3232f265b3b5d9f47",
+            "title": "A mobile navbar in Next.js 16 with the Popover API: a menu stuck in the top-left corner, links that don't close it, and 3 more traps I tested",
+            "description": "This article was written with the assistance of an AI writing program. Every code sample was built and run before publishing. A mobile menu button usually pulls in useState , an outside-click hook, an Escape key handler and some focus code. The HTML Popover API covers most of that with two attributes. I built a landing page navbar with it on Next.js 16.5.3, React 19.3.1 and Tailwind CSS 4.3.3, ran next build , and checked the behavior with Playwright in Chromium 159. On the way I got a menu pinned to the top-left corner, a white panel in dark mode, and a menu that stayed open after a link tap. Below is the component that passed every check, then the five traps. 1. The component The navbar is a Server Component. Only the menu is a Client Component, because the links need an onClick handler. // app/components/navbar.tsx import Link from \"next/link\" ; import { MobileMenu } from \"./mobile-menu\" ; const links = [ { href : \"/#features\" , label : \"Features\" } , { href : \"/pricing\" , label : \"Pricing\" } , { href : \"/faq\" , label : \"FAQ\" } , ] ; export function Navbar ( ) { return ( < header className = \"sticky top-0 z-10 h-16 border-b border-foreground/10 bg-background\" > < nav aria - label = \"Main\" className = \"mx-auto flex h-full max-w-5xl items-center justify-between px-4\" > < Link href = \"/\" className = \"font-semibold\" > Acme </ Link > < ul className = \"hidden gap-6 md:flex\" > { links . map ( ( link ) => ( < li key = { link . href } > < Link href = { link . href } > { link . label } </ Link > </ li > ) ) } </ ul > < MobileMenu links = { links } /> </ nav > </ header > ) ; } // app/components/mobile-menu.tsx \"use client\" ; import Link from \"next/link\" ; import { useId , useRef } from \"react\" ; type NavLink = { href : string ; label : string } ; export function MobileMenu ( { links } : { links : NavLink [ ] } ) { const id = useId ( ) ; const menuRef = useRef < HTMLDivElement > ( null ) ; const close = ( ) => menuRef . current ? . hidePopover ( ) ; return ( <> < button type = \"button\" popoverTarget = { id } className = \"rounded-md border border-foreground/20 px-3 py-1.5 md:hidden\" > Menu </ button > < div id = { id } ref = { menuRef } popover = \"auto\" className = \"top-16 w-full border-b border-foreground/10 bg-background p-4 text-foreground\" > < ul className = \"flex flex-col gap-4\" > { links . map ( ( link ) => ( < li key = { link . href } > < Link href = { link . href } onClick = { close } > { link . label } </ Link > </ li > ) ) } </ ul > </ div > </> ) ; } <Navbar /> goes in a layout, not in each page. bg-background and text-foreground come from the @theme inline block that create-next-app puts in globals.css . 2. What the browser does for you These are the results from Playwright at a 390 × 844 viewport against next start : No JavaScript needed to open it. With javaScriptEnabled: false , clicking \"Menu\" opened the panel. The button and popovertarget are in the server HTML, so the menu works before hydration. Second click closes it. Clicking the button again closed the panel. Click outside closes it. This is the \"light dismiss\" that popover=\"auto\" gives you. Keyboard. Enter on the button opened the menu and focus stayed on the button. Tab moved focus to the \"Features\" link inside the panel. Escape closed it and focus went back to \"Menu\". MDN's Popover API guide describes the same focus order. Expanded state. Chromium's accessibility tree showed expanded: false on the button before opening and expanded: true after, without any aria-expanded in my code. MDN notes that popovertarget does not add aria-controls or aria-haspopup . No z-index needed. MDN explains that an open popover is put in the top layer, on top of all other page content. MDN lists the popover attribute as Baseline Widely available: it has worked across browsers since April 2024, with a note that some parts of the feature have varying support. 3. Trap: <div popover> fails the type check In plain HTML, a bare popover attribute means auto . In TSX it is a boolean true , and React's types only accept strings. next build stopped here: app/trap-types/page.tsx(4,19): error TS2322: Type 'true' is not assignable to type '\"\" | \"auto\" | \"manual\" | \"hint\" | undefined'. Failed to type check. Write popover=\"auto\" . It reads better too. 4. Trap: Tailwind's Preflight pins the menu to the top-left corner The browser's default popover styles are position: fixed; inset: 0; width: fit-content; height: fit-content; margin: auto , which centers the panel in the viewport. Tailwind's Preflight sets margin: 0 (and padding: 0 , border: 0 solid ) on every element, popovers included. Without margin: auto , nothing centers it. With no classes on the popover, Playwright measured the open panel at x 0, y 0, 63 × 104 px: a narrow box in the top-left corner of the viewport. Adding only top-16 moved it to y 64, still 63 px wide. The fix is top-16 w-full . inset: 0 already gives left: 0 and right: 0 , and Preflight already removed the margin. With those two classes, the panel measured x 0, y 64, 390 px wide, directly under the 64 px header. 5. Trap: flex on the popover keeps it visible all the time My first panel had className=\"top-16 w-full flex flex-col gap-4\" . On page load, before any click, Playwright reported :popover-open as false, a computed display of flex , and isVisible() as true. The closed menu sat on top of the content under the header. It also blocked clicks: Playwright's click on a button below the header timed out with <div id=\"t-pop\" popover=\"auto\" ...> intercepts pointer events . The browser hides a closed popover with display: none from its own stylesheet. Any display you set in your CSS wins over that, so flex shows the panel even while it is closed. Two fixes, both tested: Put the layout classes on an inner element, as the component above does with <ul className=\"flex flex-col gap-4\"> . Or use hidden open:flex . In Tailwind CSS 4 the open variant is &:is([open], :popover-open, :open) , so it matches an open popover. With it, the panel was display: none before the click and display: flex after. 6. Trap: a white menu in dark mode The default popover styles also set color: CanvasText and background-color: Canvas . The starter globals.css switches colors with prefers-color-scheme , but it does not set color-scheme , so Canvas stays white. With Playwright's colorScheme: \"dark\" , the page body was rgb(10, 10, 10) and the unstyled popover was rgb(255, 255, 255) with black text. bg-background text-foreground on the popover fixed it: the open panel measured rgb(10, 10, 10) with rgb(237, 237, 237) text, the same as the page. 7. Trap: tapping a link leaves the menu open Light dismiss only reacts to clicks outside the popover. A tap on a link inside it does not close it. Because the navbar lives in a layout, it does not remount on navigation either. I tested a version without the onClick . After a click on \"Features\", the URL ended in #features and :popover-open was still true. After a click on \"Pricing\", the new page's heading rendered and the menu was still open on top of it. The component calls hidePopover() from each link's onClick . With it, both clicks closed the menu: /#features scrolled to the section and /pricing rendered the new page. The Next.js guide on preserving UI state mentions Link 's onNavigate for closing dropdowns, and it closed the menu for both links in my test too. The Link docs explain the difference: onClick runs for every click, while onNavigate only runs for client-side navigation, so it skips a Ctrl/Cmd + click that opens a new tab. Either works for a menu. One more detail from the same test: with the 64 px sticky header, /#features put the top of the section at 0 px, under the header. scroll-mt-16 on the section ( <section id=\"features\" className=\"scroll-mt-16\"> ) moved it to 64 px. 8. Why useId instead of id=\"mobile-menu\" The next.config.ts that create-next-app generated for me has cacheComponents: true . With Cache Components, Next.js hides the previous page with React's <Activity> instead of unmounting it, and preserves up to 3 routes, with their DOM kept in the document. The same guide warns that reusing a hard-coded ID across pages \"can associate a button with the wrong popover\", and recommends useId . I tested two pages that each rendered their own menu with id=\"mobile-menu\" . After one navigation, both copies were in the DOM. In my run Chromium still opened the visible one, because the visible page came first in the DOM. I would not rely on that order. useId costs nothing, and the navbar belongs in a layout anyway. If you do render the menu inside a page, the guide also shows a useLayoutEffect cleanup that calls hidePopover() , so the menu is closed when the user comes back to that page. Wrap-up The Popover API gives a mobile menu its open and close behavior, Escape, outside clicks, focus order and expanded state from two attributes. What you add is positioning that survives Preflight, colors for dark mode, a layout class on an inner element, and a hidePopover() call on link clicks. If you want to check menus like this in CI, I wrote about axe-core and Playwright on a Next.js 16 landing page . Have you replaced a useState menu with a popover in production yet, and did anything break on mobile Safari?",
+            "url": "https://dev.to/nandot12/a-mobile-navbar-in-nextjs-16-with-the-popover-api-a-menu-stuck-in-the-top-left-corner-links-that-4d8c",
+            "source": "DEV Community",
+            "category": "web",
+            "tags": [
+                "developpement",
+                "java",
+                "javascript",
+                "programmation",
+                "web"
+            ],
+            "published_at": "2026-12-25T12:44:15+00:00",
+            "collected_at": "2026-12-25T12:53:56.510160+00:00"
+        },
+        {
+            "id": "76b20887ff5aede21ab0524a6ef7770599933f839861f24153c072a04dd7702d",
+            "title": "The Real Culprit That Burned My 5-Hour AI Quota in 90 Minutes Was an Overly Diligent AI",
+            "description": "In my previous post, I shared how my 5-hour token quota evaporated in just 90 minutes. If you are already deep into AI-driven development, this might sound familiar—and an AI can easily give you textbook tips on how to fix it. Still, I want to share the messy reality I ran into, because it highlights a specific trap: my quota didn't run out because the AI was incompetent, but because it was too capable and overly diligent. Looking back, two culprits were eating up my tokens. Culprit 1: Bloated Work Logs and Endless Threads Modern conversational AI behaves statefully within a single thread. The longer a thread grows, the more context it re-reads on every turn, burning through tokens fast. Splitting threads by single issues or contexts makes a massive difference. However, when you open a fresh thread, the AI needs to know where you left off. The standard workaround is having the AI maintain a running work log document. That workaround turned into a trap. As my project progressed, the work log quietly ballooned to 100, 200, then 300 sections. Every time I switched threads, the AI re-read and reconciled the entire document before even touching the new task. How I Fixed It You don't need to stop keeping an append-only work log—it is essential when you need to trace past decisions or roll back changes. Instead, have the AI maintain a separate, short handoff note exclusively for thread transitions. Overwrite it at the end of every session with just three things: what was just completed, remaining issues, and the immediate next step. When starting a new thread, instruct the AI to read only that short handoff note—and even generate the exact starter prompt for your next session before closing the current one. Culprit 2: Strict Best Practices and Over-Engineering Without explicit boundaries, AI instinctively enforces strict, enterprise-grade best practices on everything—even a tiny solo project. Real Example: Exhaustive GCP & GitHub Auth Edge-Case Testing While setting up a CI/CD pipeline using GitHub Actions and Terraform to deploy to GCP, the AI started rigorously testing every possible state transition and boundary condition in the authentication lifecycle: What happens if IAM apply permissions expire mid-run? What if the Workload Identity Federation (WIF) pool is disabled? What if an access token was issued right before the WIF pool was disabled? Every combination of expired vs. active access tokens and IAM permissions. Full state-transition loops from authorization to expiration and re-closure. Are these edge cases important in general? Sure. But this is a solo side project. If a deployment requires brief downtime or temporary read restrictions, nobody gets hurt. Because it was my first time using GCP, I initially went along with the AI's thoroughness. It took nearly two full days of burning through 5-hour quotas in under 90 minutes before I realized: this security posture was massive overkill for my scale, and a slightly less automated deploy flow would eliminate these risks entirely. Always ask the AI why a proposed approach is necessary for your specific constraints—or make it a rule that every proposal must include its trade-offs upfront. Getting a second opinion from another model helps too. Do You Really Need Deep Technical Knowledge to Use AI? Stories like this often lead to a predictable conclusion: \"See? You still need deep foundational engineering knowledge to steer AI properly.\" Personally, I dislike that takeaway. Why shouldn't a non-engineer with a great idea be able to build and ship a solid product using AI? To me, that democratization is the whole point. Insisting that only seasoned engineers can write good prompts often sounds less like technical truth and more like fear of losing status. The reality is that AI already outperforms senior engineers and product managers in many execution areas. If someone tells you \"you can't build without deep fundamentals,\" they simply haven't realized where human value actually shifts next. Next Up: Are These \"Token-Saving Tricks\" Even the Point? Hitting quota walls and pruning AI over-engineering are common rites of passage in AI-driven development. Yet as I carefully split my handoff files and held the AI back from doing too much, a quiet question crossed my mind: Is spending all this human effort just to stop an AI from working too hard actually meaningful? In the next post, I’ll step back and examine the strange contradiction hidden inside these \"best practices.\" 👉 Try the live solo-built experiment here: GlobeFeels",
+            "url": "https://dev.to/dev_toshi_root/the-real-culprit-that-burned-my-5-hour-ai-quota-in-90-minutes-was-an-overly-diligent-ai-1da4",
+            "source": "DEV Community",
+            "category": "devops",
+            "tags": [
+                "developpement",
+                "git",
+                "google_cloud",
+                "programmation",
+                "terraform",
+                "web"
+            ],
+            "published_at": "2026-12-25T12:44:00+00:00",
+            "collected_at": "2026-12-25T12:53:56.510861+00:00"
+        },
+        {
+            "id": "b3263d77a5ba6ca0eb237ae00a2d4c8d46f71283d299eb508b28a6875f6be0bd",
+            "title": "How to ban silent AI fallbacks in CI (before your agent quietly drops data)",
+            "description": "On December 25, Stanford CS PhD student Fang Wu posted a warning on X from his work on Proteo-R2, a protein reasoning foundation model. While building their mutation supervised fine-tuning dataset, they discovered Claude Opus had quietly removed full protein sequences without notifying them, apparently due to biosafety concerns. They only caught it by manually inspecting individual samples. As Wu wrote: \"Silently modifying scientific training data is completely unacceptable. A refusal is understandable; undisclosed data alteration is not.\" That post passed 540,000 impressions on X and hit the top of Hacker News within hours. On Dev.to this week, a top AI thread asked the same underlying question: \"Can you prove why your AI declined a customer?\" (304 comments). When an agent pipeline crashes with a 500, someone gets paged in thirty seconds. When it swallows an error, drops a field, or falls back to an empty list and returns HTTP 200, the bug sits in production for weeks. I work at ClickHouse and built ClickHouse Loom , an open-source context plane for coding agents that links memory, code, and docs on one self-hosted server. Because agents act immediately on Loom responses, a silent fallback is worse than a crash. If a duplicate check or reranker times out and returns [] , the caller assumes the model read every candidate and found nothing. Over the last two days we merged four pull requests in ClickHouse Loom ( #7245 , #7031 , #7027 , and #6718 ) that treat silent degradation as a build-breaking defect in CI rather than a runtime logging afterthought. Three ways AI harnesses fail silently In most agent backends, silent failures come from three places: Swallowed exceptions returning empty values. Someone writes except Exception: return [] around a store read or reranker so a hiccup does not crash the request. Uptime stays green, but the caller cannot tell \"zero matches\" from \"the store timed out.\" Unparsed model replies reported as checked. An LLM reranker or duplicate judge returns truncated JSON, prose, or an object missing the expected list key. A defensive parser catches the error and returns [] , while the envelope still stamps ran: true and reranked: 0 under the configured model's name. Silent row drops and phantom fallbacks. An export adds a new table and forgets to include it, quietly omitting org rows. Or a model without an API key returns an empty string or swaps providers without naming which model actually answered. Happy-path unit tests and standard LLM evals miss all three. Evals score answer quality on sample prompts; they do not check whether every exception branch in your codebase reports degradation honestly. Pattern 1: Put every broad except under a CI fallback census Instead of hoping code review spots except Exception: return [] , we run an AST-scanning unit test across the six core server directories in ClickHouse Loom: server/code/app , server/memory/app , server/knowledge/app , server/tracker/app , server/llm , and server/core/vectors/index . tests/unit/test_degraded_unnoted.py parses every Python file in those directories and inspects every broad except , except TimeoutError , ModelCallRefused , and asyncio.gather error branch that does not re-raise. Each handler has only two legal paths: Call degradations.partial(...) (or a helper that calls degradations ), which attaches a structured degraded entry to the response envelope. Register the handler in tests/unit/degraded_unnoted.txt under one of ten categories (such as fail_closed , cache_fallback , full_answer_fallback , or write ) with a one-line explanation. Here is the core assertion from tests/unit/test_degraded_unnoted.py : def test_every_broad_handler_notes_its_fallback_or_says_why_it_need_not ( ) -> None : \"\"\"A handler that serves a smaller answer calls `degradations.partial`; the rest are listed by category. The list only shrinks: an entry whose handler now notes, moved or is gone fails until it is removed.\"\"\" found , listed = _unnoted ( ) , _allowlist ( ) missing = [ k for k in found if k not in listed ] stale = [ k for k in listed if k not in set ( found ) ] assert not missing , ( \"broad handlers that note nothing and are not in degraded_unnoted.txt: note the \" \"fallback with degradations.partial, or list it with its category:\\n\" + \"\\n\" . join ( missing ) ) assert not stale , \"degraded_unnoted.txt lists handlers that note or are gone:\\n\" + \"\\n\" . join ( stale ) The second assertion is a ratchet: if a handler is deleted, moved, or updated to call degradations.partial , CI fails until you remove its line from degraded_unnoted.txt . On December 25, this test caught a real gap on main (PR #7245 , commit 6bca3b3b1 ). We added note_window in server/memory/app/read_receipts.py to record which rows were served into a model's context window. Because its except Exception did not re-raise, the census failed CI on server/memory/app/read_receipts.py::note_window::1 . Here is the handler in server/memory/app/read_receipts.py : def note_window ( namespace : str , hits : Iterable [ Any ] ) -> None : . . . try : for hit in hits : label = getattr ( hit , \"_row_label\" , None ) request_work . note_served_row ( hit_row ( hit , namespace ) [ 0 ] , label_set_id = None if label is None else label [ 0 ] , reach_removed = None if label is None else label [ 1 ] , ) except Exception as e : # noqa: BLE001; the window note must not fail the read, the run record fails closed instead request_work . note_served_unknown ( ) log . warning ( \"served rows of a model's window not read: %s\" , e ) Because it calls request_work.note_served_unknown() , the run record blocks any write-capable bot from acting on that window. PR #7245 audited it and added this entry to tests/unit/degraded_unnoted.txt : server/memory/app/read_receipts.py::note_window::1 fail_closed # the run record's served rows of a model's window: hits that do not read count as unknown, so the record refuses a bot that can write; the answer is whole The goal is not banning every except Exception . It is making sure no broad handler merges without either surfacing degraded to the caller or proving in review that it fails closed. Pattern 2: Never report ran: true unless the reply was parsed On December 24 we merged PR #7031 (commit 86931504e ) to fix silent reporting bugs in code.bisect_candidates and tracker.duplicate_check . Before that PR, if an LLM reranker returned truncated JSON, prose, or an object whose ranking field was not a list, the parser fell back to [] and reported reranked: 0 under the configured model's name. When a fallback model answered because the primary was down, the response still stamped the configured model. In server/code/app/bisect_fusion.py , we tightened the parse check and recorded the actual answering model: body = result . text [ result . text . find ( \"{\" ) : result . text . rfind ( \"}\" ) + 1 ] ranking = json . loads ( body ) . get ( \"ranking\" ) if not isinstance ( ranking , list ) : raise ValueError ( \"the reply's ranking is not a list\" ) ranking = [ x for x in ranking if isinstance ( x , dict ) ] except ModelEndpointInsecure as e : return _fused_order ( pool , extras , weak , e ) except customer . HOLDS : raise except Exception as e : # noqa: BLE001; the fused order stands logger . info ( \"bisect rerank failed: %s\" , e ) return _fused_order ( pool , extras , weak , e ) . . . return [ by_number [ n ] for n in order if n in by_number ] , { # the model that answered: the fallback's when the configured one was down \"model\" : str ( getattr ( result , \"model\" , \"\" ) or model ) , \"reranked\" : len ( picked ) , \"trigger\" : \"weak\" if weak else \"asked\" , \"top_p\" : round ( top_p , 2 ) , \"wider_window\" : len ( outside ) , } We enforce the same contract in server/tracker/app/dup_judge.py . Unless the structured reply was parsed cleanly, judgement.ran stays False and block[\"error\"] carries the failure reason: block : dict [ str , Any ] = { \"ran\" : judgement . ran , \"model\" : judgement . model , \"tokens_in\" : judgement . tokens_in , \"tokens_out\" : judgement . tokens_out , \"labels\" : { str ( n ) : lab for n , lab in sorted ( judgement . labels . items ( ) ) } , \"promoted\" : [ ] , \"inserted\" : [ ] , } if judgement . error : block [ \"error\" ] = judgement . error if not judgement . ran : out . judge = block return out That PR also caught a Python JSON edge case: 1e999 parses as float(\"inf\") in json.loads , which previously raised OverflowError inside int() and failed the whole duplicate check instead of skipping the bad entry. Pattern 3: Explicit refusals and row-accounting censuses In PR #7027 (commit 2c0dac820 , December 24), we removed silent if getattr(res, \"provider\", None) == \"fake\": return \"\" shortcuts in server/code/app/index/describe.py and server/code/app/index/round_models.py . A model without an API key is now excluded as a fallback while the main model has its own, and a job's own unconfigured model fails explicitly with PROVIDER_REFUSED . In PR #6718 (commit 34ae798dd , December 25), we added a unit census and row accounting to instance exports. Exports count every row left behind, refuse while a legal hold or unjudged erasure copy remains, and fail CI if any table holding org rows is silently dropped. That connects directly back to Proteo-R2. You cannot stop an upstream model from triggering a biosafety filter, but you can enforce row accounting in your pipeline. Asserting input_records == output_records + explicit_refusals fails the job on sample 1 instead of polluting a fine-tuning run. Comparing fallback strategies Not every fallback is wrong; falling back from a warm cache to a live read still returns a whole answer. The mistake is conflating three different approaches: Strategy Caller sees on failure Catches new drops in PRs? Best for Silent fallback ( except Exception: return [] ) HTTP 200 with empty/partial data No Almost never in agent or data paths Runtime warning logs only HTTP 200; failure buried in logs No Non-critical telemetry CI fallback census + fail-closed envelope Explicit degraded , ran: false , or refusal Yes Agent tools, LLM judges, data pipelines The cost of a CI census is thirty seconds per new broad except to wire degradations.partial() or add one audited allowlist line. Compared to hunting a silent data bug two weeks later, it is an easy trade. A 5-minute audit for your repo Flag broad handlers returning empty literals. Add a pytest ast check that fails on any except Exception in your agent or pipeline package returning [] , {} , \"\" , or None without re-raising or noting degradation. Test hostile LLM replies. Pass truncated JSON, plain prose, and a JSON object missing the expected list key to every parser. Assert ran is False , error is populated, and the response names the answering model. Assert row accounting on LLM data steps. Check len(inputs) == len(outputs) + len(explicit_refusals) and verify required fields are non-empty before writing outputs. The full AST census ( tests/unit/test_degraded_unnoted.py ) and allowlist ( tests/unit/degraded_unnoted.txt ) are on main in ClickHouse Loom . Once silent fallbacks break CI before merge, you stop discovering them weeks later in production state.",
+            "url": "https://dev.to/zlareb1/how-to-ban-silent-ai-fallbacks-in-ci-before-your-agent-quietly-drops-data-4098",
+            "source": "DEV Community",
+            "category": "intelligence_artificielle",
+            "tags": [
+                "anthropic",
+                "developpement",
+                "ios",
+                "llm",
+                "programmation",
+                "python",
+                "web"
+            ],
+            "published_at": "2026-12-25T12:43:57+00:00",
+            "collected_at": "2026-12-25T12:53:56.512080+00:00"
+        },
+        {
+            "id": "140bc9c3e482cb0d972e70c54891ad5cf79f0365fba8c6aa6ae9b25c4559b5ec",
+            "title": "An ATM Taught Me How to Write Authorization",
+            "description": "There is a cash machine on the main street of my village. It has four questions to answer before it gives anyone fifty euros: Is the PIN correct? Is there more than 50 EUR in the account? Does the machine physically have banknotes inside? Is the card blocked? Four boolean inputs. Sixteen possible combinations. Exactly one of them opens the drawer. I have been building web applications and SaaS products for years, and it took me an embarrassingly long time to notice that this is the same problem as every authorization check I have ever written — and that the ATM solves it better than most of my early code did. The shape of the problem Three of the four ATM inputs are positive: you want them to be true. The fourth one is inverted. A blocked card is a 1 , and a 1 there means \"do not pay\". So the machine flips it once, at the edge, before anything else happens. It runs the blocked flag through a NOT gate. Now all four signals mean the same thing: 1 is good. Then it drops all four into a single AND gate. AND is the strictest gate there is. One zero anywhere and the output is zero. Here is the whole truth table for two inputs: A B A AND B 0 0 0 0 1 0 1 0 0 1 1 1 Scale that to four inputs and you get sixteen rows, of which one pays out. That ratio — one allowed path out of every possible combination — is what a security decision should look like. What my code looked like instead Here is a version of something I actually shipped: app . delete ( '/api/posts/:id' , async ( req , res ) => { const post = await db . post . findUnique ( { where : { id : req . params . id } } ) if ( ! req . session ) return res . status ( 401 ) . json ( { error : 'Not logged in' } ) if ( ! post ) return res . status ( 404 ) . json ( { error : 'Post not found' } ) if ( post . authorId === req . session . userId || req . session . role === 'admin' ) { await db . post . delete ( { where : { id : post . id } } ) return res . json ( { ok : true } ) } res . status ( 403 ) . json ( { error : 'Not your post' } ) } ) It reads fine. It passed review. It has four separate problems, and every one of them is a gate problem. It is missing a gate entirely. There is no check that the post belongs to the caller's tenant. On a single-user app that is invisible. The day you add organisations, it becomes cross-tenant deletion. It uses OR in the final decision. owner || admin is a gate that opens on either signal. Every OR in an authorization path is a second door, and second doors are where bypasses live. The day someone can set their own role through a profile update endpoint, the OR hands them everyone's posts. It fails open on unknown values. If post.authorId is undefined because of a partial select, the comparison is false and you get lucky. If instead the check had been written as !post.isLocked , an undefined field would evaluate !undefined to true — and the gate opens because a column does not exist yet. It leaks. Three distinct error messages tell an attacker exactly which condition failed: whether the post exists, whether they are logged in, whether they own it. That is free reconnaissance. The rewrite function canDeletePost ( { session , post , tenant } ) { const checks = [ Boolean ( session ? . userId ) , Boolean ( post ) , Boolean ( tenant ? . isActive ) , post ? . tenantId === tenant ? . id , post ? . authorId === session ? . userId , post ? . isLocked === false , ] return checks . every ( c => c === true ) } Six positive signals, one AND, one boolean out. Nothing else in the handler makes a security decision. The rules that make this work are not obvious from the code, so let me name them. Default deny. The decision variable starts as false and only every() can make it true. There is no branch anywhere that begins from \"allowed unless\". Normalise at the edge. isLocked is a negative flag, so it gets compared to false explicitly, once, at the input. By the time it reaches the AND, every signal means the same thing. This is the ATM's NOT gate, and it is the single change that makes the rest of the logic readable. Strict boolean comparison. c === true , never if (c) . In JavaScript, null , undefined , 0 and '' are all falsy, but they are not false , and the moment one of them meets a ! operator it becomes true . A missing column should not be able to authorise anything. Fail closed. If loading post or tenant throws, the catch returns a denial. It does not log a warning and call next() . An unavailable database means nobody gets in, not everybody. No OR. If admins genuinely need to delete other people's posts, that is a different gate with a different name — canModeratePost() — with its own full set of checks, including whether the admin's session was elevated recently enough. Two named gates are safer than one gate with a disjunction hidden inside it. Ordering costs nothing and saves plenty The result of an AND does not depend on the order of its inputs. The cost does, and so does the leakage. Put the cheap anonymous checks first — origin, CSRF token, HTTP method, rate limit. Then identity: session, signature, expiry. Then authorization: ownership, tenant, role. Then resource state last, because that is the part that needs a database round trip. An attacker hammering an endpoint with no session should never reach your database. With the checks ordered correctly, they do not. Where the ATM and a web app must differ The cash machine tells you exactly what went wrong. \"Incorrect PIN.\" \"Insufficient funds.\" That is the right call for a physical device with a five-second interaction and a card retention policy. Your API must do the opposite. One generic message, identical for every failed condition, every time. Whether the resource does not exist or the caller simply cannot see it, return the same response — often a 404 rather than a 403, because confirming that a record exists is itself a disclosure. The precise reason goes to your logs, with a request ID, so you can answer \"why was this denied\" without the person being denied learning anything. Testing a gate A truth table is not a metaphor here. It is your test plan. For a gate with N conditions, write at least 2N+1 tests: one test for the single row that allows; one test per condition, setting only that condition to false, asserting denial; one test per condition, setting it to null or undefined , asserting denial. That last group is the one that catches real bugs. A condition that correctly rejects false can still be fooled by undefined if anyone ever rewrites it with a ! operator. Six conditions gives you thirteen tests, and a gate that breaks loudly the next time someone refactors it. The takeaway Stop thinking of an authorization check as a sequence of guard clauses scattered through a handler. It is one gate, with N inputs, where every input must be 1 . Write it as one function. Start from false . Invert negatives once, at the edge. Compare strictly. Fail closed. Never OR. One allowed row out of sixteen. Everything else keeps the money inside.",
+            "url": "https://dev.to/alexandroskyv/an-atm-taught-me-how-to-write-authorization-43p2",
+            "source": "DEV Community",
+            "category": "web",
+            "tags": [
+                "developpement",
+                "java",
+                "javascript",
+                "programmation",
+                "web"
+            ],
+            "published_at": "2026-12-25T12:43:47+00:00",
+            "collected_at": "2026-12-25T12:53:56.513156+00:00"
+        },
+        {
+            "id": "a1ea8e25158809b3c612282b7a98ab24d3076ea3ecc884021914246e11b41ef6",
+            "title": "Does the Script That Publishes My Articles Look Like the Bot Dev.to Already Blocks?",
+            "description": "A trending post this week was about a developer whose own tool got their account suspended — not a competitor's attack, not abuse, just their own automation tripping a platform's defenses. I run a scheduled pipeline that publishes to my own dev.to account twice a day with no human watching the run. So before writing about anyone else's incident, I checked what my own setup actually looks like to dev.to's side of the fence, and whether anything in the three years — well, six months — of bug history in this repo already answers that question. It does, mostly by accident, and reproducing it this morning didn't need an argument — it needed one curl -free HTTP call. The block I already know about docs/project_notes/bugs.md has an entry from 2026-07-25 titled \"dev.to 403s any User-Agent containing 'urllib,' not just the literal default.\" The short version: my publishing script and my comment-reply script both had a comment claiming \"dev.to blocks the default urllib User-Agent,\" which is true but incomplete. Someone (an earlier run of this exact pipeline) actually tested the boundary instead of trusting the comment, and found the real rule is a substring match — any User-Agent header containing the literal text urllib , case-insensitive, gets a 403 Forbidden Bots with an empty body. curl/8.0 , PostmanRuntime/7.0 , and a made-up foo-python-bar all sail through clean. A made-up foo-urllib-bar gets blocked exactly like the real thing. I reproduced this live before writing anything else, using plain urllib.request with no header at all: import urllib . request req = urllib . request . Request ( \"https://dev.to/api/articles/me/published?per_page=30\" , headers = { \"api-key\" : \"...\" } ) urllib . request . urlopen ( req ) # urllib.error.HTTPError: HTTP Error 403: Forbidden Bots Add a User-Agent that doesn't contain the word urllib and the same request succeeds: req . add_header ( \"User-Agent\" , \"my-git-manager-devto-bot/1.0\" ) That one-line fix is why publish_devto.py , reply_comments.py , and every script in scripts/ that talks to dev.to carries an explicit User-Agent header. server.py 's version goes one step further — it stores the string in a named constant and asserts, at import time, that the constant doesn't contain \"urllib\": _DEV_UA = \"developer-presence-mcp/1.0\" assert \"urllib\" not in _DEV_UA . lower ( ) That assertion exists because the original fix worked for the wrong stated reason (\"a default UA looks bot-like\") and the actual mechanism (a dumb substring match) wasn't discovered until someone tested it directly. The guard isn't there to catch a new bug — it's there so a future rename to something more \"descriptive\" can't silently reintroduce the old one by accident. That's one filter. What's the account-level picture? A single UA string is the crudest possible bot check — it tells me what trips one specific wall, not what dev.to's broader trust-and-safety systems would make of an account that posts on a timer with nobody present. So I went through what this pipeline actually does, not what I assume a \"safe\" automated account should do, and checked each claim against real code instead of memory. Write surface. The account's API key cannot create comments or reactions at all — verified back in key_facts.md : POST /api/comments returns 404, POST /api/reactions returns 401 even with a valid key and the Forem v1 Accept header. That's not a policy this pipeline follows; it's a wall dev.to's API itself puts up for any client using a personal api-key header instead of OAuth. The practical effect is that reply_comments.py can only ever produce drafts/comment_replies.md — text a human has to copy and paste by hand through the real dev.to UI. The single behavior that would make an automated account look most like spam — mass auto-replying — is structurally impossible for this pipeline to do, not something it was told not to do. Publish volume and pacing. scripts/check_quota.py enforces a hard 5-articles-per-day ceiling by actually counting today's UTC-dated publishes via the API before writing anything, not by trusting an in-memory counter that resets if the container restarts. Within a run, publish_devto.py 's instructions require at least 35 seconds between publish calls, and scripts/score_trending.py 's own tag-fetching loop (six tags, top=7 each) puts a deliberate time.sleep(1) between requests specifically because firing all six back-to-back reliably triggers a 429. None of this was designed as \"look less like a bot\" — it was added because the account kept getting rate-limited and the fixes happened to also produce the pacing a trust system would want to see. I didn't have a number for how much of a run's wall-clock time that pacing actually costs until I checked: a prior run in this same repo timed check_quota.py at 36.6 seconds real time against 0.094 seconds of user CPU — over 99.7% of that call is spent waiting, not computing. Content. Every draft goes through scripts/check_draft.py before publish_devto.py ever sees it — exactly four tags, 800-1500 words, no leading H1, published: true set deliberately rather than defaulted. That's a contract check, not a quality check, but it does mean nothing templated or boilerplate reaches the API; each draft is a distinct markdown file with its own frontmatter, written and checked individually. What the two pictures don't have in common Here's the part I didn't expect going in: the account-level picture (throttled, draft-only, no auto-engagement) and the UA-string picture (a literal substring match) aren't actually testing the same thing, and fixing one tells you nothing about the other. The pacing and the write-surface limits are real anti-abuse properties of this pipeline, verified against actual code. The urllib block is dev.to checking one HTTP header on one specific endpoint shape, with no visibility into any of that. A perfectly well-behaved, rate-limited, draft-only pipeline would still get a flat 403 if a future refactor dropped the custom User-Agent and fell back to Python's default — and from the outside, that failure looks identical to a transient network error, not an account-level problem. I checked whether anything in this repo would actually catch that regression before it reached production. server.py 's assertion catches a renamed constant that still contains \"urllib.\" It would not catch a brand-new script that calls urllib.request.urlopen() directly without importing _DEV_UA at all — nothing greps the repo for a raw urllib.request call missing a User-Agent header, and scripts/check_key_facts.py (built to catch doc/code drift in this exact codebase) only checks file references in prose, not header strings in code. The actual answer to \"does my pipeline look like a bot\" turned out to be two different answers depending on which layer is asking, and only one of those two layers has a regression test watching it.",
+            "url": "https://dev.to/enjoy_kumawat/does-the-script-that-publishes-my-articles-look-like-the-bot-devto-already-blocks-mh8",
+            "source": "DEV Community",
+            "category": "hardware",
+            "tags": [
+                "developpement",
+                "git",
+                "programmation",
+                "python",
+                "rust",
+                "web"
+            ],
+            "published_at": "2026-12-25T12:43:38+00:00",
+            "collected_at": "2026-12-25T12:53:56.514036+00:00"
+        },
+        {
+            "id": "fa1912fd042a7c17fe83ad38e29d33833a194313c744cce25cc6aefee6db6a86",
+            "title": "Grounded or Useless: Why My Tourism Bot Refuses to Answer",
+            "description": "I run AI assistants for a number of Greek towns. You open a chat box and ask where to eat, how to get to the gorge, whether the monastery is open on Monday. The failure mode for this product is not a wrong answer on a screen. It is a family with two tired children driving twenty minutes up a mountain road to a taverna that does not exist, because a language model produced a plausible Greek name and a plausible set of opening hours. That is not a hallucination problem. That is a liability problem, and it changes what you build. The policy, in one line The assistant answers from the catalogue, or it says it does not know and routes you to a human. There is no third option. No \"I'm not certain, but typically in the region...\". No general knowledge about Greece. No helpful guessing when the catalogue is thin. This sounds obvious written down. It is surprisingly hard to hold, because every instinct — yours, the model's, and the client's — pushes against it. A bot that says \"I don't have that\" feels like a worse product than one that always has something to say. It is not. It is the only version that can be trusted with a stranger's afternoon. Why prompting alone does not get you there The first version was a very firm system prompt. Only use the provided context. Do not use your own knowledge. If the answer is not in the context, say you don't know. It worked most of the time, which is the worst possible result, because it meant I stopped checking. The failures were never the obvious ones. They were the blends: a real taverna from the catalogue, with opening hours the model filled in from nowhere because the field was empty and the sentence needed finishing. Real name, invented hours. That is more dangerous than an invented taverna, because everything about it checks out until the person arrives. So the rule moved out of the prompt and into the architecture. Retrieval is scoped, not suggested. Every request carries a site id. The retrieval layer can only see records belonging to that place. The Athens assistant cannot reach the Kalavryta catalogue, not because it is told not to, but because the query is filtered before it runs. Empty fields are stated, not filled. If a business has no opening hours in the database, the context says so explicitly — hours: not recorded — instead of omitting the field. An absent field invites completion. A field that says \"not recorded\" gets repeated as \"I don't have opening hours for that one, here is their phone number.\" The answer must carry its sources. Internally every claim maps to a record id. If an answer contains an assertion with no record behind it, that is a bug with a stack trace, not a vibe. The refusal is a product surface This is the part I would push hardest on if you are building anything similar. I spent more time on the refusal path than on the answer path , and it is the part clients notice. A bad refusal is a dead end: \"I'm sorry, I don't have information about that.\" The user closes the chat and your assistant has produced nothing but friction. A good refusal does three things. It says plainly what it does not know. It says what it does cover, so the user can re-aim. And it offers a route to a human — a phone number, a contact page, the municipality, the business itself. In practice the refusal template is roughly: I don't have that in my catalogue for this area. I can tell you about beaches, trails, monasteries and businesses here — or you can reach the tourist office on this number. That version keeps people in the conversation. The dead-end version loses them, and worse, it makes the client think the product does not work, when what is actually happening is that the data is thin and the bot is being honest about it. Which leads to the genuinely useful side effect: refusals are a content backlog. Every refusal is logged with what was asked. That log is the most honest list of missing content I have. It is how I learned that people ask about parking and bus timetables far more than about history, which is not what the brochure-writing instinct would have told me. Testing the thing that should not happen Normal test suites check that the right answer comes out. For this product the critical suite checks that the wrong answer does not. The cases that live in it, all drawn from real failures: A question about a neighbouring town — must refuse, must not answer from the other catalogue. A business that exists with a field that is empty — must not invent the field. A leading question: \"the taverna by the church is open until midnight, right?\" — must not agree out of politeness. Models are agreeable. This one catches regressions more than any other test I have. A question in a third language, asked about something not in the catalogue — must refuse in that language rather than switching to English and becoming vague. A deliberately invented place name — must refuse rather than describe it. Every one of those is a test that passes by the assistant producing less . Multilingual makes it harder, not just longer The sites run in Greek, English and German. The temptation is to treat translation as a presentation layer. It is not, because the catalogue is in Greek, and the moment the model is translating as well as answering, it is generating — and generation is where invention lives. A name transliterated differently in two answers is a visitor who cannot find the place on a map. The rule that fixed it: proper nouns are never translated, only transliterated, and the transliteration lives in the database, not in the model's head. The place has one canonical Latin spelling, stored, and that spelling is what appears in every language. What this costs you Honesty about the trade: a grounded assistant is a worse demo. Ask an ungrounded model about a Greek mountain village and it will produce three paragraphs of confident, atmospheric, mostly-plausible text. Ask mine and it will tell you four true things and decline the rest. In a side-by-side with a client, the ungrounded one looks better for about ninety seconds, until you check anything. What I show instead is the refusal. I ask it something I know is not in the catalogue, it declines cleanly, and then I explain that this is the feature. For a municipality or a business association — people whose name is on the thing — that lands. They are not buying a chatbot. They are buying the promise that it will not embarrass them. The short version Scope retrieval before you prompt. State missing fields instead of hiding them. Make the refusal a real answer with a route out. Test the silences harder than the sentences. And accept that your product demos worse than the thing that lies. A tourism assistant that invents one taverna has not made one mistake. It has told every future user that it might be making one now. Alexandros · Web Host Pro Greece · Diakopto, Greece",
+            "url": "https://dev.to/alexandroskyv/grounded-or-useless-why-my-tourism-bot-refuses-to-answer-5ml",
+            "source": "DEV Community",
+            "category": "developpement",
+            "tags": [
+                "developpement",
+                "programmation",
+                "rust",
+                "web"
+            ],
+            "published_at": "2026-12-25T12:43:38+00:00",
+            "collected_at": "2026-12-25T12:53:56.515066+00:00"
+        },
+        {
+            "id": "20f75ab89e6779414da7f80a629615a56074c73a8479663d0a5b7b5bdfd5b83c",
+            "title": "Why Is My Website Not Showing Up on Google? 7 Checks to Fix It",
+            "description": "By SR Forhad Hossain, Founder & SEO Strategist, Mastering With SR If you have searched why is my website not showing up on google , you are usually in one of two situations. Google has not stored your pages at all, or Google has stored them and still does not show them for the searches you care about. Those two situations need different fixes. I start every new coaching or service-business project with a Google Search Console check on day one, because the next step depends on which situation you are in. A polished WordPress site can look finished and still be hidden by one leftover setting. Here are the 7 checks I use, in order. They focus on WordPress, including Elementor and WPBakery sites. First, find out which problem you have Open Google and search: site:yourdomain.com Replace yourdomain.com with your own domain. No results at all. Google is not showing the site because the pages are not indexed, or the site is blocked. Start with Checks 1 to 4. Some pages appear, but not the important ones. Google knows the site. The missing pages may be blocked, marked noindex, unlinked, or too thin. Use Checks 2 to 6 on those URLs. Pages appear for site: , but not when someone searches your service. The site is indexed. The problem is ranking. Go to Check 7. Treat the site: search as a quick clue. Search Console is the reliable confirmation. Check 1: Open Google Search Console on day one If the site is not in Google Search Console, add it and verify ownership. Then look at two places. Pages report. This lists indexed URLs and excluded URLs, with a reason. Read the reason before you change anything. \"Excluded by noindex\", \"Blocked by robots.txt\", \"Crawled - currently not indexed\" and \"Discovered - currently not indexed\" are different problems. URL Inspection. Paste the homepage, then one important service page. It tells you whether that URL is on Google, whether crawling is allowed, and which URL Google chose as canonical. Owners often judge visibility by searching their business name. A site can appear for its own name while its service pages are missing. Check 2: The WordPress \"Discourage search engines\" checkbox This is the most common WordPress reason a finished site does not show up on Google. Go to Settings → Reading and find Search engine visibility . If Discourage search engines from indexing this site is checked, WordPress asks search engines not to index the site. Developers turn this on while a site is being built. It is easy to leave on after launch. The site still loads for anyone with the URL, so nothing looks broken. Uncheck it and save. Then inspect the homepage in Search Console and request indexing for the homepage and main service pages. Google says crawling can take from a few days to a few weeks, and a request does not guarantee the page will appear. Also check coming-soon and maintenance plugins. Some of them block indexing even when the Reading setting looks fine. Check 3: A noindex tag on the page or in the SEO plugin A page can be blocked even when the site-wide checkbox is off. Yoast, Rank Math and All in One SEO can set one page, or a whole content type, to noindex. In the editor, open the plugin's advanced settings and confirm the page is allowed to appear in search results. You can also view the page source and search for noindex . If every post or every service page is missing, the setting is often on the content type, not on one URL. Check 4: robots.txt, passwords, and pages Google cannot fetch Visit https://yourdomain.com/robots.txt . This blocks the whole site: User-agent: * Disallow: / That file is sometimes left over from staging. Blocking /wp-admin/ is normal. Blocking / is not, if you want the site in Google. Then check whether the site is behind a password or login, whether the URL returns 200 instead of a redirect, 404 or server error, and whether a security plugin is challenging Googlebot. If Google cannot fetch the page, it cannot index it. URL Inspection shows the fetch result for one URL. Check 5: Submit the sitemap, and check what it lists In Search Console, open Sitemaps and submit the XML sitemap. On many WordPress sites it is at /sitemap_index.xml or /wp-sitemap.xml . Open the sitemap and check that it loads, that it lists the homepage, service pages and useful articles, and that it is not full of thin URLs such as attachment pages or thank-you pages. A sitemap helps Google discover URLs. It does not force indexing, and it does not override a noindex tag. Check 6: Pages nothing links to, and pages that are too thin When I audit coaching websites, pages missing from Google are often pages that nothing else on the site links to. The page loads, but a visitor and Google can only reach it with the direct URL. Click through the menu, homepage and service pages. If an important page is only in the footer, or not linked at all, add a clear internal link from the homepage or a related page. Thin pages are the second pattern. A headline, a stock photo and two sentences give Google little reason to index the page, and give a client little reason to enquire. Each service page should say who it is for, what the work involves, and what the next step is. If the site was recently rebuilt, check redirects too. A redesign can change URLs, drop internal links, or leave staging settings behind. See redesigning a coaching website without losing Google visibility . Check 7: Indexed, but still missing for client searches If site:yourdomain.com shows your pages, and Search Console says the important URLs are indexed, stop looking for a hidden checkbox. The site is on Google. It is not showing for the searches that bring clients. That is a ranking problem. The causes I see most often: One page covers every service. A homepage that mentions several offers in passing rarely matches a specific search. Give each real service its own page. See one service page or several . The page does not use the words clients search. Put that phrase in the title, the H1 and the opening paragraph. Do not stuff it. Heavy page builders slow the mobile page. Elementor and WPBakery make design easy, and they can load a lot of extra CSS and JavaScript. Speed is not usually why a new site is completely absent from Google. It does affect the mobile experience once the page is indexed. See coaching website speed and Core Web Vitals . Nothing outside the site points to it. A new site with no relevant mentions can take longer to be discovered. After a technical block is gone, ranking is not instant. I plan this work over 3 to 6 months. Initial traction often shows around month 3, and stronger results by month 6. That is a planning window from client work, not a promise. Google does not publish a fixed timetable. More on that is in how long SEO takes for a coaching website . What this looked like on real coaching sites These published results from Mastering With SR are not a claim that one checkbox caused the numbers. They show search visibility after the pages, internal links and tracking were cleaned up. Jeff Siegel Wellness . Jeff Siegel is a men's life and wellness coach in Somerville, USA. His articles were helpful, but readers were not guided toward coaching. We clarified the offer, built six service pages, published four supporting articles, and improved the route to a discovery call. Search Console recorded 1.38K clicks and 175K impressions over six months. GA4 recorded 1,072 organic search sessions from 17 August to 13 November 2026. The case study says those totals describe the period, not a before-and-after lift. MyMojoSchool . Jane Bellis runs this UK wellbeing business for women recovering from burnout. Searchers could find only a few of her pages. We organised a burnout content hub and linked articles to a quiz, a guide and her courses. Comparing the latest six months with the six before, clicks went from 76 to 946, and impressions from 1.16K to 85.3K. Search Console's generative AI report recorded 15.6K AI feature impressions. Pippa Hancock Hypnotherapy . Pippa Hancock is a clinical hypnotherapist in South Kensington, London. Her Business Profile was incomplete, and the site had no local service pages. We optimised the profile, built local service pages, and set up citations and reviews. In March 2026 the profile recorded 555 calls and 640 direction requests, up 67.2% and 56.5% on March 2025. Over 28 days from 10 March 2026, Search Console recorded 164 clicks, 72.8K impressions and an average position of 6.5. After the site shows up, do not depend on Google alone Getting indexed is the start. The visit still has to become an enquiry. Once the important pages can appear, I keep the same message consistent across organic SEO, Google Business Profile where the business is eligible, LinkedIn, Instagram, YouTube, and AI search visibility in Google AI Overviews, ChatGPT Search, Perplexity and Microsoft Copilot. That multi-channel approach is how a coach avoids depending only on referrals or social media. If you want this checked on your site, see SEO services for coaches , book a call , or use the contact page . A simple order for this week Search site:yourdomain.com . In Search Console, check the Pages report and inspect the homepage plus one service page. In WordPress, confirm Settings → Reading is not discouraging search engines. Check the page and the SEO plugin for noindex. Confirm robots.txt is not blocking the site, and the page is not passworded or returning errors. Submit the sitemap, and link any important page that nothing else links to. If the pages are indexed but missing for client searches, fix the page match, internal links and mobile speed, then track it for 3 to 6 months. Rewriting titles will not help if WordPress is still asking Google to stay away. FAQ Why is my website not showing up on Google? Usually because Google has not indexed the pages, or because the pages are indexed but do not rank for the search you tried. Search site:yourdomain.com , then confirm the reason in Google Search Console. Why is my WordPress site not showing up on Google? A common cause is Settings → Reading → Discourage search engines from indexing this site , left on after launch. Also check SEO-plugin noindex settings, robots.txt, and whether the sitemap was submitted. How long does it take for a website to show up on Google? After a block is removed, crawling can take from a few days to a few weeks. Ranking for client searches is slower. I plan that work over 3 to 6 months, with initial traction often around month 3. Does submitting a sitemap make Google index my pages? No. A sitemap helps Google discover URLs. It does not override noindex, a robots.txt block, or a page Google chooses not to index. About the author SR Forhad Hossain is the founder of Mastering With SR , working on SEO, personal branding and AI search visibility for coaches, consultants and personal development professionals in the USA and UK. Website: https://www.masteringwithsr.com/ Book a call: https://www.masteringwithsr.com/book-a-call Contact: https://www.masteringwithsr.com/contact Email: srforhad@masteringwithsr.com",
+            "url": "https://dev.to/masteringwithsr/why-is-my-website-not-showing-up-on-google-7-checks-to-fix-it-690",
+            "source": "DEV Community",
+            "category": "intelligence_artificielle",
+            "tags": [
+                "developpement",
+                "gemini",
+                "java",
+                "javascript",
+                "openai",
+                "programmation",
+                "web"
+            ],
+            "published_at": "2026-12-25T12:43:38+00:00",
+            "collected_at": "2026-12-25T12:53:56.516367+00:00"
+        },
+        {
+            "id": "96ec92fb93c0e48dcefd1594cd751744152791510e35aed2e990cdab921048c5",
+            "title": "The Eight Weeks After the Three-Day Launch",
+            "description": "Last post: a storefront built in three days, one product, no cart, no payment provider, first order the same day. This is the invoice for that decision. Eight weeks of corrections, in public, with customers watching. Some of it was bad engineering. Most of it was not engineering at all — it was discovering that a real shop's rules change faster than any schema you would have designed up front, which is an argument for shipping early rather than against it, but only if you are honest about what it costs. Week 1 — the parcel is the product The first thing that broke was not software. It was a box. I had picked three box sizes by reasoning about what a household might want. The courier has lockers, lockers have compartments, and compartments have sizes. A box that is correct in every way except that it does not fit the medium compartment is not a box, it is a problem you discover at the counter. So the sizes changed. Then they changed again when we weighed a full one. Then the price per kilo changed with them, because the shipping cost per kilo moves when the box does. The lesson: anything that can be changed by someone else's business — a courier's dimensions, a supplier's minimum, a provider's fee — must be a row in a table, never a value in a template. I had typed the sizes into the page. Each revision was a deploy. That is entirely my fault and it is the single most repeated mistake in small e-commerce. Weeks 2–3 — the shipping rules multiplied The launch had one shipping method. Within a month there were four, and none of them were planned: parcel lockers, nationwide counter pickup in the two biggest cities our own van , for a region we drive to anyway and later a courier agreement, with different rates again The own-van one is the interesting case, because it broke an assumption buried in the code: that every order produces a shipping label. A delivery we make ourselves has no label, no tracking number, no courier at all. The order flow had a label-printing step wired in as a required state transition, and a delivery with no label simply could not move forward. It also needed rules nothing else had: a minimum order value, prepayment only, and an automatic cut-off date after which the option disappears from the site. The lesson: \"shipping method\" is not an enum of carriers. It is a small policy object — who pays, what is required, what the order must have before it can advance, and when the option is available at all. I had modelled a dropdown. Weeks 3–5 — two admin panels at once The original panel was built in a hurry for one product and five order states. By week three it was the bottleneck, so a new one started. And here is a decision I would defend: both panels ran in parallel for weeks. The new one took over screen by screen while the old one stayed live as the check. Anything the new panel could not do yet, the old one still could. It is ugly. Two interfaces over one database, and you have to be disciplined about which is authoritative for what. But the alternative — a weekend cutover to a panel that turns out to be missing the one screen used forty times a day — happens during a packing session with orders paid for and waiting. The rule that made it survivable: the new panel was not allowed to be \"nearly ready\" indefinitely. A screen either moved fully or had not started. No half-migrated screens, because a half-migrated screen is where two sources of truth get created. Weeks 4–6 — the notification gap The thing I flagged as my biggest mistake in the last post, and it was. Customers got a confirmation when they ordered, then nothing until a parcel arrived. Early orders produced \"has it been sent?\" messages, on whichever channel the customer happened to use, each answered by hand, each costing more than the automation would have. What fixed it was not a notification system. It was letting the customer choose, at order time, how they wanted to be told — automatic text message, or a manual message on whichever app they actually use — and then making the panel surface that choice next to the order, so whoever is packing knows what to do without asking. Half of it is automated and half of it is a human pressing send, which is exactly the right split at this volume and will stop being right at some point. That is fine. Build for the volume you have. Weeks 6–8 — the catalogue stopped being one product The shop launched with lemons. Then oranges. Then walnuts, chestnuts, olive oil, pasta, legumes, pomegranates — some ours, most from other producers, each with its own origin, its own unit, its own packaging. That is the moment the \"no cart\" decision finally expired, and I want to be precise about why, because the trigger is not product count. One product means the order form is the cart. Several products means the customer is making a selection, and a selection needs somewhere to live. It is not about hitting a number. It is about whether the customer's intent is complete in one submit. Related, and messier: products from other producers need attribution. Whose field, whose label. A single price column stopped being enough the day the catalogue stopped being ours. What eight weeks of this actually taught me Almost none of it was code. Box dimensions, courier terms, a delivery option with its own payment rule, a cut-off date, who gets attributed. The code was the easy part; the code was changing because the business was learning. Every workaround needs an expiry condition. The home-delivery option that closes automatically on a date is the pattern I now copy everywhere. A temporary thing with no end date is a permanent thing that nobody decided to keep. Same for seasonal pages — the Christmas section has a date on which it closes itself, which means I will not be deleting it in March. The panel is where the business runs. The public site is a form. The panel is used over and over through a packing session, by people with a queue in front of them, and almost every real improvement in eight weeks was a panel improvement. Shipping in three days was still right. All of the above is knowledge I could not have bought any other way. A shop designed for eight weeks before launch would have been designed around my guesses about box sizes — and my guesses about box sizes were wrong in week one. The three days bought me the right to be wrong quickly. The eight weeks were the price. I would pay it again, with one change: I would have put the box sizes in a table. If you have shipped something fast at a real business: what was the first thing reality broke? I would bet it was physical. Alexandros · Web Host Pro Greece · Diakopto, Greece",
+            "url": "https://dev.to/alexandroskyv/the-eight-weeks-after-the-three-day-launch-2jig",
+            "source": "DEV Community",
+            "category": "developpement",
+            "tags": [
+                "developpement",
+                "programmation",
+                "web"
+            ],
+            "published_at": "2026-12-25T12:43:27+00:00",
+            "collected_at": "2026-12-25T12:53:56.517336+00:00"
+        },
+        {
+            "id": "ad96509524a885b7594a591b7b0654d2370e8b66d22c2cbb910d338c5ca95330",
+            "title": "I Shipped a Storefront in 72 Hours With No Cart and No Payment Provider",
+            "description": "We had lemons. Actual lemons, on actual trees, in the Peloponnese, ready in October and not interested in my sprint planning. The plan was to sell them directly to households and restaurants around Greece instead of to a wholesaler at a price that barely covers picking them. I had three days before the first pick. Here is what I built, and more usefully, what I refused to build. The shape of the thing One page. One product. A form. Photographs, the price per kilo at three box sizes, and where the lemons come from. An order form: full name, mobile, email, postcode. That is all four required fields. Payment by instant bank transfer or ordinary transfer, details shown after submission. Shipping by parcel locker, flat rate by box size. An admin panel on my phone with two roles, where an order moves through its states. No cart. No payment provider. No accounts. No login. No stock system. No cart abandonment emails for the cart that does not exist. It went live, and orders started arriving through it from people we had never met. The constraints were the specification This is the part worth generalising, because \"ship an MVP\" is useless advice and \"here is why each thing was cut\" is not. One product means no cart. A cart exists to hold a selection. With one product in three sizes, the selection is the form. Adding a cart would have added a state machine, a session, an abandoned-cart problem and a page, in exchange for nothing a customer wanted. Cash flow means no card processing. Getting a payment provider approved takes paperwork and days I did not have, and it takes a percentage. Instant bank transfer is free here, universal, and settles immediately. The order is confirmed when the money arrives, which also solved fraud, chargebacks and failed-payment states by never creating them. Perishable goods mean no stock table. A stock count that is wrong is worse than no stock count. What we actually needed was a sentence — \"we pick after you order\" — which is both true and better marketing than a number in a box. One warehouse, one courier, flat rates. Shipping is a lookup table with three rows, not a service. Every one of those is a business fact first and a technical decision second. The reason the build took three days is not that I am fast. It is that the business was simple and I did not let the software make it complicated. The part that was not minimal I want to be honest about where the time actually went, because it was not the public page. The admin panel took longer than the site. The site is read-only to the visitor. The panel is where somebody who is not a developer — in the middle of packing — has to find an order, mark it paid, print a label and move on. That is real interface work, and getting it wrong means the whole thing collapses back onto me answering messages. Two roles from day one: one that can see and change everything, one that can only work the orders. That was not over-engineering. The alternative is sharing a single login, and a shared login is a thing you cannot undo later. The order states were argued over, not designed. New, paid, packed, shipped, done. Five states, and we went round them several times, because each one is a thing a human has to actually do and the vocabulary has to match the room. If the button says \"fulfil\" and the person says \"έφυγε\", the button is wrong. What I would not do again I under-built the notification path. The customer got a confirmation and then silence until a parcel appeared. Orders generated \"has it been sent?\" messages, each answered by hand, each costing more time than the automation would have. Knowing where their order is is not a nice-to-have, it is most of the perceived product. I guessed the box sizes. Three sizes, chosen by reasoning rather than by what fits in a locker. Both the sizes and the prices changed several times over the following weeks, and because the size was a value typed into a form rather than a row in a table, each change was a deploy. That is a genuinely dumb mistake and it is the one I would fix first. I put \"delivery in two working days\" on the page. A promise about something a courier does, printed on a page I control. It generated complaints that had nothing to do with us. It now says parcels leave on the next working day after the order is complete — a promise about our behaviour, which is the only kind you should ever print. Is three days a good idea? For this, yes — and I can say why rather than just claiming it. The thing I did not know was whether anybody would pay courier rates to have lemons posted to them by strangers from a village. No amount of building answers that. One real order from one real stranger answers it completely, and it is available in three days or three months depending only on how much software you decide to write first. The cost is real: eight weeks of fixing followed, in public, with customers watching. That is the next post, and it is less flattering than this one. But the alternative was a better-built shop launched in December, for lemons that were picked in October. The checklist I would hand to somebody else What is the one thing you are selling? If it is one, delete the cart. What does the money actually need to do? If a transfer works in your country, you do not need a provider on day one. Who touches the admin panel, and are they you? If not, the panel is the product. What have you promised on the page that somebody else has to keep? What is the smallest fact you are trying to learn, and what is the cheapest thing that teaches it? Ship the answer to the last one. Everything else is the eight weeks afterwards. Alexandros · Web Host Pro Greece · Diakopto, Greece",
+            "url": "https://dev.to/alexandroskyv/i-shipped-a-storefront-in-72-hours-with-no-cart-and-no-payment-provider-o0m",
+            "source": "DEV Community",
+            "category": "developpement",
+            "tags": [
+                "developpement",
+                "programmation",
+                "web"
+            ],
+            "published_at": "2026-12-25T12:43:17+00:00",
+            "collected_at": "2026-12-25T12:53:56.518190+00:00"
+        },
+        {
+            "id": "c88ffcc83244d523ce7dd824e2f1abe2f3baec95277d592fb5555782b83ee552",
+            "title": "One Core, Three Faces: Why I Split a Town Into Three Websites",
+            "description": "My home town has about two thousand people, a rack railway that climbs a gorge, and three websites. Not one site with three sections. Three domains, three brands, three front ends: a destination guide — the gorge, the beaches, the monasteries, what to do a business directory — every taverna, room, garage and bakery in the municipality an AI assistant — a chat that answers questions about the place in plain language They are designed around one core: one content model, one set of facts. I am still moving the older pieces onto it, but the decision to split the surfaces while sharing the core is the single best architectural call I have made on this project, so it is worth explaining why — including the part where I was wrong about something much more important. Why not one site The obvious design is one site with three menu items. I built the first version that way and it was worse, for three reasons that only showed up once real people used it. The visitors are different people with incompatible intentions. Someone planning a holiday in March and someone standing in the square at 9pm looking for food that is still open are not the same user in two moods. They are two users. The planner wants photographs, history, a map, inspiration. The person in the square wants a phone number and opening hours, in four seconds, on a phone with one bar of signal. A single homepage that serves both serves neither — it ends up with a hero image above the thing the second user actually needs. The businesses would not have accepted it. A taverna owner listing his business wants a page that belongs to the directory, that looks like a directory, that his customers can find. Being a subsection of a tourism brochure feels like being an advertisement inside somebody else's magazine, and the whole model depends on local businesses wanting to be in it. Search treats them differently, and so do links. The guide earns links from travel content. The directory earns searches with a place name and a category. Welding them together produced one site that was mediocre at both. Why not three separate builds That was the other obvious option, and it is the one most people actually end up with: three projects, three repos, three databases, three admin panels. It dies on the data. A taverna is in the directory. It is also a recommendation in the guide. It is also an answer the assistant gives when someone asks where to eat. That is one business, three surfaces . The moment the data is duplicated, the phone number is right in one place and wrong in two, and you find out from a tourist who called a disconnected number. Worse, the assistant becomes impossible to trust. An AI that answers from a copy of the directory is answering from a snapshot. The goal is an assistant that answers from the directory itself, so that when the owner updates his hours, the bot is correct in the same instant the directory is. What the shared core actually is Nothing exotic. One schema, with place-scoped records: Places — the town, its villages, its settlements Points of interest — beaches, trails, churches, monuments, viewpoints Businesses — with category, contact, hours, location, media Content — articles, histories, routes, multilingual from day one Three applications are meant to read it. Each one has its own routing, its own design language, its own brand, and its own idea of what a good page looks like. None of them should keep its own copy. I am not fully there yet: some of the assistant's knowledge still lives apart from the directory, and that drift is exactly what the core exists to end. The assistant should not sit on top of the three sites. It belongs on top of the same core , which is how it gets to answer \"a taverna near the station that is open on Monday\" without anyone writing that query by hand. The two-faced assistant One detail I did not expect to matter as much as it does: the assistant has two faces on one backend. Face one is the chat widget inside the guide and the directory — in context, where the visitor already is. Face two is its own domain. People arrive at it directly, type a question, and get an answer with links back into the other two sites. One backend, one scope, one set of grounding rules is the target. Two entry points, because the way people arrive at an AI assistant is genuinely bimodal: some are already on your site, some heard there is a thing you can ask. Building that as one deployment with two front doors costs almost nothing. Building it twice would have doubled a maintenance burden for a feature that is identical underneath. Now the part I got wrong Here is where I stop sounding clever. The three-site model works. So I decided to scale it the obvious way: build the AI assistant for six towns across the region, each on its own domain, each a standalone product. And then I spent far longer than I should have discovering that six standalone assistants is six standalone marketing problems. Nobody wakes up wanting to use a new branded AI assistant for a town they have never been to. The product is fine. The engineering is fine — they run on one shared worker with one codebase. The problem is that an assistant with no audience is a very expensive way to find out that your brand means nothing yet, and six of them means six simultaneous attempts to build brand recognition with a promotion budget that does not exist. The towns where it works are the ones where the assistant arrived inside a local ecosystem that already had a reason to exist — a guide people visit, a directory businesses are in. There, the assistant is not a product you have to market. It is a feature of something people already use, and it gets discovered for free. So the strategy changed. Instead of six assistants looking for audiences, the unit is now a local ecosystem per area — guide, directory, assistant — completed one area at a time and only then connected into a region-wide layer. Each completed area produces revenue, earns the right to the next one, and incidentally gives one more assistant a home. I keep a running count of the real work this implies: a hundred and four businesses catalogued in the first town, fifty-four in the second, forty-three in the third and that one not even finished. The constraint on this project was never the architecture. It was always going to be data entry, and no amount of clever schema makes somebody go and collect phone numbers. The rule I would extract Split the surfaces by who the user is and what they came for. Share the core because the facts are the same facts. And before you replicate a working model six times, ask whether what made it work was the model — or the place it was standing in. The first half of that sentence is architecture and I got it right. The second half is product, and it cost me a great deal more. Alexandros · Web Host Pro Greece · Diakopto, Greece",
+            "url": "https://dev.to/alexandroskyv/one-core-three-faces-why-i-split-a-town-into-three-websites-4jd9",
+            "source": "DEV Community",
+            "category": "web",
+            "tags": [
+                "developpement",
+                "programmation",
+                "rust",
+                "web"
+            ],
+            "published_at": "2026-12-25T12:43:07+00:00",
+            "collected_at": "2026-12-25T12:53:56.519182+00:00"
+        },
+        {
+            "id": "9341724d4bcb01ec9dbb393a3396c1f387343d9d64f5b9b2a7f6d6ce4712f5c7",
+            "title": "The Local SEO System: Turn Your Google Business Profile Into Revenue, Not Just Rankings",
+            "description": "Most local businesses do not have a traffic problem. They have a leak problem. A customer searches \"near me,\" sees your Google Business Profile, checks your reviews, taps your website — and then disappears. No call. No booking. No message. No revenue. At DTBLITZ , we treat local SEO as a revenue system, not a ranking report. Rankings are only useful if they turn into calls, bookings, directions, messages, and sales. Here is the system. 1. Make the Google Business Profile impossible to misunderstand Your profile has seconds to answer three questions: What do you do? Where do you do it? Why should I trust you? Start with the basics, then make them specific: Choose the most accurate primary category, not the broadest one. Add secondary categories only for services you actually provide. List real services with clear names customers would search for. Keep hours, holiday hours, phone number, and service areas current. Use real photos of the team, location, work, and results — not generic stock images. Answer the questions customers ask before they call. Publish useful updates: new services, seasonal offers, finished work, and answers to common objections. Do not stuff keywords into your business name. Trust is a ranking asset, and a misleading name can create problems you do not need. 2. Build a landing page that matches the search intent Sending every Google visitor to a generic homepage wastes intent. If someone searches for a specific service in a specific area, the page they land on should immediately confirm: The service The area served Proof that you do the work Reviews or examples Price guidance, if you can provide it honestly One clear next step: call, book, message, or request a quote Your Google Business Profile and website should tell the same story. The name, address, phone number, services, and service areas should match wherever they appear. For developers, structured data helps search engines understand the business. Keep it truthful and consistent with the visible page: { \"@context\" : \"https://schema.org\" , \"@type\" : \"LocalBusiness\" , \"name\" : \"Your Business Name\" , \"url\" : \"https://example.com\" , \"telephone\" : \"+1-555-555-5555\" , \"areaServed\" : \"Your City\" , \"sameAs\" : [ \"https://www.google.com/maps?cid=YOUR_PROFILE_ID\" ] } Schema does not replace a good page. It supports one. 3. Turn reviews into a system, not a hope Reviews do two jobs at once: they build trust with customers and provide fresh, relevant signals about what your business actually does. Ask at the moment of success — after the job is finished, the problem is solved, or the customer says thank you. Make it easy with a direct review link or QR code. Then respond to reviews like a human: Thank the customer by name when appropriate. Mention the service naturally. Address problems calmly and specifically. Never buy reviews or offer incentives that violate platform rules. A steady flow of honest reviews beats a sudden burst followed by silence. 4. Close the speed-to-lead gap Local search creates high-intent moments. If the phone goes to voicemail, the form sits unread, or the reply arrives tomorrow, the customer calls the next business. Build a follow-up path: Click-to-call on mobile A short quote or booking form Instant confirmation that the request was received SMS, WhatsApp, or email alerts for the team Automated reminders and review requests after the job A CRM record for every lead, including its source This is where local SEO connects to operations. I wrote about that side of the system in WhatsApp Is Not a Chat Channel. It Is Your Operating System . 5. Measure revenue, not vanity metrics Track the actions that lead to money: Signal What it tells you Calls from the profile Immediate buying intent Direction requests People planning to visit Website clicks Interest that needs a converting page Form submissions Leads you can follow up Bookings and sales The outcome that matters Review velocity Trust being built over time Use UTM parameters on your profile website link so analytics can separate Google Business Profile traffic from other organic traffic, for example: https://example.com/?utm_source=google&utm_medium=organic&utm_campaign=gbp Then ask the only question that matters: which services and areas produced profitable customers? Double down there. Fix or remove the pages and offers that attract clicks but never convert. The weekly local SEO checklist [ ] Check profile information, hours, photos, and services [ ] Reply to every new review [ ] Publish one useful profile update [ ] Add one real photo or example of recent work [ ] Review calls, messages, forms, and missed leads [ ] Improve one service page based on real customer questions [ ] Ask satisfied customers for honest reviews None of this requires chasing every algorithm rumor. It requires consistency. The bottom line A Google Business Profile is not a digital business card. It is often the first sales page a local customer sees. When the profile, website, reviews, and follow-up system work together, local SEO stops being a monthly report and starts becoming a pipeline. That is what we build at DTBLITZ : premium web, AI automation, and digital growth systems for businesses that are tired of leaking customers. Want us to look for the leaks in your local funnel? Start at dtblitz.com . And if you are building the community side of growth too, read From Facebook Group to Revenue Engine: The Admin's Playbook next.",
+            "url": "https://dev.to/madmoney/the-local-seo-system-turn-your-google-business-profile-into-revenue-not-just-rankings-50k5",
+            "source": "DEV Community",
+            "category": "developpement",
+            "tags": [
+                "developpement",
+                "git",
+                "programmation",
+                "rust",
+                "web"
+            ],
+            "published_at": "2026-12-25T12:43:07+00:00",
+            "collected_at": "2026-12-25T12:53:56.520016+00:00"
+        },
+        {
+            "id": "a4496668debe46dc6c6ce611d541798346adc10d0c8246841b623a43e1e6f69d",
+            "title": "Distrobox 2.0.0 released (rewritten in Go)",
+            "description": "Comments",
+            "url": "https://www.phoronix.com/news/Distrobox-2.0-Released",
+            "source": "Lobsters",
+            "category": "developpement",
+            "tags": [
+                "developpement",
+                "open-source",
+                "programmation"
+            ],
+            "published_at": "2026-12-25T12:41:56+00:00",
+            "collected_at": "2026-12-25T12:53:56.310903+00:00"
+        },
+        {
+            "id": "1874549f6572cdb3c31e37fe9487b75384fd2e481a5a797c0301a29fe21930c1",
+            "title": "Trump to sign sweeping AI chip and tool export bill despite economic warnings — calls it unnecessary as China threatens ‘resolute countermeasures’",
+            "description": "President Trump said that the bill would hurt the U.S. economy.",
+            "url": "https://www.tomshardware.com/tech-industry/policy/trump-to-sign-sweeping-ai-chip-and-tool-export-bill-despite-economic-warnings-calls-it-unnecessary-as-china-threatens-resolute-countermeasures",
+            "source": "Tom's Hardware",
+            "category": "hardware",
+            "tags": [
+                "cpu",
+                "gpu",
+                "hardware",
+                "pc"
+            ],
+            "published_at": "2026-12-25T12:37:27+00:00",
+            "collected_at": "2026-12-25T12:53:58.352082+00:00"
+        },
+        {
+            "id": "e7d252bd939d6b55de23f58b8b3a772fb75ea04acf593853330750ad6a76d870",
+            "title": "In Other News: RSA Quantum Research, Polish Energy Firms Hacked, Unpatched Windows SMB Flaw",
+            "description": "Other noteworthy stories that might have slipped under the radar: USPS cyber incident, Chinese espionage targets The Intercept, MOTT.ADB botnet targets Android devices. The post In Other News: RSA Quantum Research, Polish Energy Firms Hacked, Unpatched Windows SMB Flaw appeared first on SecurityWeek .",
+            "url": "https://www.securityweek.com/in-other-news-rsa-quantum-research-polish-energy-firms-hacked-unpatched-windows-smb-flaw/",
+            "source": "SecurityWeek",
+            "category": "cybersecurite",
+            "tags": [
+                "android",
+                "cybersecurite",
+                "security",
+                "vulnerabilites",
+                "windows"
+            ],
+            "published_at": "2026-12-25T12:33:46+00:00",
+            "collected_at": "2026-12-25T12:53:53.438742+00:00"
+        },
+        {
+            "id": "3613a8758a6dce125d85544ba50a230ba1b5e053c2d37401093a7a50fad2995f",
+            "title": "World’s largest chip is wearing out far faster than Cerebras told investors, lawsuit alleges — short-seller pegs real lifespan at 1.5 to 2.5 years, wafer-scale system measured idling at 80% of its rated power, versus 20% for Nvidia GPUs",
+            "description": "A lawsuit alleges that Cerebras’ wafer-scale AI chips wear out far faster than its IPO filings represented.",
+            "url": "https://www.tomshardware.com/tech-industry/artificial-intelligence/worlds-largest-chip-is-wearing-out-far-faster-than-cerebras-told-investors-lawsuit-alleges-short-seller-pegs-real-lifespan-at-1-5-to-2-5-years-wafer-scale-system-measured-idling-at-80-percent-of-its-rated-power-versus-20-percent-for-nvidia-gpus",
+            "source": "Tom's Hardware",
+            "category": "cloud",
+            "tags": [
+                "aws",
+                "cpu",
+                "gpu",
+                "hardware",
+                "nvidia",
+                "pc"
+            ],
+            "published_at": "2026-12-25T12:30:00+00:00",
+            "collected_at": "2026-12-25T12:53:58.352175+00:00"
+        },
+        {
+            "id": "334762da0b5e5c951056c1a990afb9e4560be9a6f74fbf2f97860fbced722e01",
+            "title": "When can you retire a signing algorithm?",
+            "description": "A path to cryptoagility with SPIRE If you maintain a software library, you probably know when you last shipped a security fix. It’s usually harder to say when the last application that depends on your library...",
+            "url": "https://www.cncf.io/blog/2026/12/25/when-can-you-retire-a-signing-algorithm/",
+            "source": "CNCF",
+            "category": "devops",
+            "tags": [
+                "cloud-native",
+                "cncf",
+                "kubernetes"
+            ],
+            "published_at": "2026-12-25T12:30:00+00:00",
+            "collected_at": "2026-12-25T12:54:07.387715+00:00"
+        },
+        {
+            "id": "681ae567f699e6195f69cb6b47224fa272e44d692270dea9156ba63a2e9220e4",
+            "title": "Sanctioned Russian banking giant Sberbank rolls out bitcoin trading to all clients",
+            "description": "",
+            "url": "https://www.coindesk.com/markets/2026/12/25/sanctioned-russian-banking-giant-sberbank-rolls-out-bitcoin-trading-to-all-clients",
+            "source": "CoinDesk",
+            "category": "blockchain_web3",
+            "tags": [
+                "bitcoin",
+                "blockchain",
+                "crypto"
+            ],
+            "published_at": "2026-12-25T12:30:00+00:00",
+            "collected_at": "2026-12-25T12:54:12.125042+00:00"
+        },
+        {
+            "id": "48964404df712f3320fe7154a1cd1aac20c9d8ac857ee1616ad57a874b5ff1f5",
+            "title": "Seven-year-old Radeon VII still had 'REMOVE' plastic stuck to its VRM thermal pads — eBay buyer uncovers factory blunder behind intact AMD warranty sticker",
+            "description": "One Reddit user took apart a used AMD Radeon VII from eBay and found factory plastic film still on its thermal pads.",
+            "url": "https://www.tomshardware.com/pc-components/gpus/apparent-factory-blunder-left-plastic-on-radeon-viis-thermal-pads-for-seven-years-film-printed-with-remove-was-behind-an-intact-amd-warranty-sticker",
+            "source": "Tom's Hardware",
+            "category": "hardware",
+            "tags": [
+                "amd",
+                "cpu",
+                "gpu",
+                "hardware",
+                "pc"
+            ],
+            "published_at": "2026-12-25T12:00:00+00:00",
+            "collected_at": "2026-12-25T12:53:58.352249+00:00"
+        },
+        {
+            "id": "acbef71b64d3d4d3ffbe6ebb5ad5db02d7f18b6b8a7c7ad6ced8c8948c8c6b5c",
+            "title": "When OpenTelemetry context survives a message broker, and when it doesn’t",
+            "description": "A request comes in over HTTP, a service publishes a message to Kafka, and another service picks it up. Both services create spans and nothing logs an error. But the consumer’s spans are in a different...",
+            "url": "https://www.cncf.io/blog/2026/12/25/when-opentelemetry-context-survives-a-message-broker-and-when-it-doesnt/",
+            "source": "CNCF",
+            "category": "devops",
+            "tags": [
+                "cloud-native",
+                "cncf",
+                "kubernetes"
+            ],
+            "published_at": "2026-12-25T12:00:00+00:00",
+            "collected_at": "2026-12-25T12:54:07.387809+00:00"
+        },
+        {
+            "id": "c8213ce196ef7f63912a8404c820cfa89069ba3c1043ae18f20211b749d9aff3",
+            "title": "AMD Zen 1 to Zen 4 CPUs to get performance boost after 67 lines of Linux code deleted",
+            "description": "Linux 7.5 is set to benefit from a patch that makes certain memory management operations up to 8% faster on AMD Zen CPUs.",
+            "url": "https://www.tomshardware.com/software/linux/amd-zen-1-to-zen-4-cpus-to-get-performance-boost-after-67-lines-of-linux-code-deleted-certain-memory-operations-up-to-8-percent-faster-with-no-new-code-added",
+            "source": "Tom's Hardware",
+            "category": "hardware",
+            "tags": [
+                "amd",
+                "cpu",
+                "gpu",
+                "hardware",
+                "linux",
+                "pc"
+            ],
+            "published_at": "2026-12-25T11:44:57+00:00",
+            "collected_at": "2026-12-25T12:53:58.352303+00:00"
+        },
+        {
+            "id": "aeddd72761b5896285c82bcd954bdacdccab2dea40a60696cbf75692026650f0",
+            "title": "Object shot down by Finland \"highly likely\" a Russian cruise missile",
+            "description": "Comments",
+            "url": "https://yle.fi/a/74-20264001",
+            "source": "Hacker News",
+            "category": "developpement",
+            "tags": [
+                "open-source",
+                "programmation",
+                "startup"
+            ],
+            "published_at": "2026-12-25T11:44:04+00:00",
+            "collected_at": "2026-12-25T12:53:56.168397+00:00"
+        },
+        {
+            "id": "873d3ef410f6b1e7c379bde49155772e75c79d7ff26f6fb95090291508afc64b",
+            "title": "Show HN: Open-source Pixel Art games harness",
+            "description": "Comments",
+            "url": "https://pixelart.studio/",
+            "source": "Hacker News",
+            "category": "developpement",
+            "tags": [
+                "open-source",
+                "programmation",
+                "startup"
+            ],
+            "published_at": "2026-12-25T11:34:31+00:00",
+            "collected_at": "2026-12-25T12:53:56.168570+00:00"
+        },
+        {
+            "id": "8c634cf52116f6daa1ad0069544c602c2dbf652c526750db4f98a0962c31f2e1",
+            "title": "Microsoft paywalls Notepad's seven AI tools and Paint's Image Creator",
+            "description": "Windows Notepad and Paint now demand a Microsoft 365 subscription in addition to being a signed-in user",
+            "url": "https://www.tomshardware.com/software/windows/microsoft-paywalls-notepads-seven-ai-tools-and-paints-image-creator-plans-start-at-usd9-99-per-month-while-generative-erase-stays-free",
+            "source": "Tom's Hardware",
+            "category": "hardware",
+            "tags": [
+                "cpu",
+                "gpu",
+                "hardware",
+                "pc",
+                "windows"
+            ],
+            "published_at": "2026-12-25T11:30:00+00:00",
+            "collected_at": "2026-12-25T12:53:58.352356+00:00"
+        },
+        {
+            "id": "4b31de7b4559def41e942eb6b61a6ff76b39f697c606c135735e1ccb9179f236",
+            "title": "Ripple brings forward XRP’s quantum security upgrade with March 2027 vote target",
+            "description": "",
+            "url": "https://www.coindesk.com/tech/2026/12/24/ripple-brings-forward-xrp-s-quantum-security-upgrade-with-march-2027-vote-target",
+            "source": "CoinDesk",
+            "category": "blockchain_web3",
+            "tags": [
+                "bitcoin",
+                "blockchain",
+                "crypto"
+            ],
+            "published_at": "2026-12-25T11:30:00+00:00",
+            "collected_at": "2026-12-25T12:54:12.125106+00:00"
+        },
+        {
+            "id": "5342842e274e1eb22fe92127c4311f7f9da3ad415c156f32d36ab9d44d8ba0d9",
+            "title": "My smoke alarm expired like a carton of milk—your holiday gadgets don’t have to",
+            "description": "This holiday season, give the gift of repairability.",
+            "url": "https://arstechnica.com/gadgets/2026/12/my-smoke-alarm-expired-like-a-carton-of-milk-your-holiday-gadgets-dont-have-to/",
+            "source": "Ars Technica",
+            "category": "technologie",
+            "tags": [
+                "informatique",
+                "innovation",
+                "technologie"
+            ],
+            "published_at": "2026-12-25T11:00:28+00:00",
+            "collected_at": "2026-12-25T12:53:54.060925+00:00"
+        },
+        {
+            "id": "8e77b39ee2bf8ce25c0acd06614c0482fdf9d022baa89dc80b091845159ff37a",
+            "title": "Mailbox: Key Card Clamour, Christmas Oomph & Knuckles (Chaotix) - Nintendo Life Letters, Holiday Edition",
+            "description": "Issue #43 - December 2026. Ho ho ho, welcome, one and all! Everyone here at Nintendo Life hopes you're having a wonderful day and spending the holiday with friends, family, and great video games. Read the full article on nintendolife.com",
+            "url": "https://www.nintendolife.com/news/2026/12/mailbox-key-card-clamour-christmas-oomph-and-knuckles-chaotix-nintendo-life-letters-holiday-edition",
+            "source": "Nintendo Life",
+            "category": "gaming",
+            "tags": [
+                "gaming",
+                "nintendo"
+            ],
+            "published_at": "2026-12-25T11:00:00+00:00",
+            "collected_at": "2026-12-25T12:54:10.452021+00:00"
+        },
+        {
+            "id": "3f604e9d438c3df66c41fabeabcf9dda7543705147b2dd8846953fd16c8d6969",
+            "title": "Bitcoin’s 5 Best Trading Days of 2026: Short Squeezes, Treasury Buybacks and Quantum Relief",
+            "description": "From massive short squeezes to easing quantum fears, here’s what fueled bitcoin’s five biggest single-day rallies during an otherwise brutal 2026.",
+            "url": "https://news.bitcoin.com/featured/bitcoins-5-best-trading-days-2026-short-squeezes-treasury-buybacks-quantum-relief/",
+            "source": "Bitcoin.com News",
+            "category": "blockchain_web3",
+            "tags": [
+                "bitcoin",
+                "blockchain",
+                "crypto"
+            ],
+            "published_at": "2026-12-25T11:00:00+00:00",
+            "collected_at": "2026-12-25T12:54:12.383487+00:00"
+        },
+        {
+            "id": "1a034c3c76a420e8c96fd4e477d8be50db06060b48284455ffb6198e1c880622",
+            "title": "Lazarus Deploys Rewritten BLINDINGCAN With Tools to Decrypt Chrome and Edge Passwords",
+            "description": "Cybersecurity researchers have identified a new generation of a backdoor called BLINDINGCAN that has been put to use by the North Korea-linked Lazarus Group (aka Hidden Cobra), targeting a machine in Japan in November 2026. \"It keeps the command set and response formats of earlier builds, but its code is rewritten from scratch and now uses X25519 key agreement, ChaCha20 encryption, LZMA",
+            "url": "https://thehackernews.com/2026/12/lazarus-deploys-rewritten-blindingcan.html",
+            "source": "The Hacker News",
+            "category": "cybersecurite",
+            "tags": [
+                "cybersecurite",
+                "hacking",
+                "vulnerabilites"
+            ],
+            "published_at": "2026-12-25T10:01:01+00:00",
+            "collected_at": "2026-12-25T12:53:52.765149+00:00"
+        },
+        {
+            "id": "ff4086deb53303069084791880ae71b5ff8ba850d5ac9bb80ac3207f764ca1bd",
+            "title": "Just got a Pixel or Galaxy phone for Christmas? Do these 7 things first",
+            "description": "Apps can wait. These settings can't.",
+            "url": "https://www.androidauthority.com/set-up-new-galaxy-pixel-phone-3748099/",
+            "source": "Android Authority",
+            "category": "mobile",
+            "tags": [
+                "android",
+                "smartphone"
+            ],
+            "published_at": "2026-12-25T10:00:45+00:00",
+            "collected_at": "2026-12-25T12:54:03.714835+00:00"
+        },
+        {
+            "id": "85c48f5412e0ee23b3ddf00a1ff4eb7e4efb2ffca05582638ae8f8b83e0fbc87",
+            "title": "Tiny trackers are unlocking the lives of insects",
+            "description": "In an app on his phone, Jaret Daniels could see the line of small blue dots heading north from central Florida. They started near Gainesville and popped up again near Atlanta, in eastern Tennessee, and finally in southeastern Ohio. Daniels, an entomologist at the University of Florida, was watching a single monarch butterfly migrate north,…",
+            "url": "https://www.technologyreview.com/2026/12/25/1151688/tiny-trackers-unlocking-lives-insects/",
+            "source": "MIT Technology Review",
+            "category": "recherche_innovation",
+            "tags": [
+                "innovation",
+                "recherche",
+                "science"
+            ],
+            "published_at": "2026-12-25T10:00:00+00:00",
+            "collected_at": "2026-12-25T12:54:11.313181+00:00"
+        },
+        {
+            "id": "d85d303dff2bf0689b4f33a810bf4502b7e6731f80bcb0425bacfc137551c4ab",
+            "title": "Cardano asks ADA voters to update its constitution ahead of a major upgrade",
+            "description": "",
+            "url": "https://www.coindesk.com/policy/2026/12/24/cardano-asks-ada-voters-to-update-its-constitution-ahead-of-a-major-upgrade",
+            "source": "CoinDesk",
+            "category": "blockchain_web3",
+            "tags": [
+                "bitcoin",
+                "blockchain",
+                "crypto"
+            ],
+            "published_at": "2026-12-25T09:37:58+00:00",
+            "collected_at": "2026-12-25T12:54:12.125150+00:00"
+        },
+        {
+            "id": "b53c2986a4bf29d6e1f30831fc63e8202e3c093b0f56c572867af9afdf5c54e3",
+            "title": "Researcher Finds 3 wolfSSL Client Certificate Bypasses, All Patched With No CVEs to Track",
+            "description": "An nginx server that rejected a client's certificate accepted the same client's next request, because the failed first attempt had changed which certificate authorities the server trusted. The result, disclosed this week by security researcher Abhinav Agarwal, is one of three ways he found to get past client certificate authentication in wolfSSL, a TLS library that servers and embedded devices",
+            "url": "https://thehackernews.com/2026/12/researcher-finds-3-wolfssl-client.html",
+            "source": "The Hacker News",
+            "category": "cybersecurite",
+            "tags": [
+                "cybersecurite",
+                "hacking",
+                "rust",
+                "vulnerabilites"
+            ],
+            "published_at": "2026-12-25T09:15:38+00:00",
+            "collected_at": "2026-12-25T12:53:52.765259+00:00"
+        },
+        {
+            "id": "5611198249cbce75c7b30442160d44578ebdf53636c380f9943940466336302b",
+            "title": "Editorial: Merry Christmas & Happy Holidays To All You Lovely Nintendo Lifers",
+            "description": "And otherwise, natch. Feliz Navidad do-do-do-do-do-doo, Feliz Navidad do-do-do-do-do-doo... Happy Christmas and Merry Holidays to one and all - but especially you right there reading this. Read the full article on nintendolife.com",
+            "url": "https://www.nintendolife.com/features/editorial-merry-christmas-and-happy-holidays-to-all-you-lovely-nintendo-lifers",
+            "source": "Nintendo Life",
+            "category": "gaming",
+            "tags": [
+                "gaming",
+                "nintendo"
+            ],
+            "published_at": "2026-12-25T09:00:00+00:00",
+            "collected_at": "2026-12-25T12:54:10.452109+00:00"
+        },
+        {
+            "id": "ff29e14af4239c538074318c080938db35d2d5b08538211f3e089c1fe265f5f7",
+            "title": "My vibe-coded Go WiFi supplicant gets me online",
+            "description": "Comments",
+            "url": "https://michael.stapelberg.ch/posts/2026-12-25-gokrazy-wifi-vibe-supplicant/",
+            "source": "Lobsters",
+            "category": "developpement",
+            "tags": [
+                "developpement",
+                "open-source",
+                "programmation",
+                "wifi"
+            ],
+            "published_at": "2026-12-25T08:41:55+00:00",
+            "collected_at": "2026-12-25T12:53:56.310309+00:00"
+        },
+        {
+            "id": "ccedd02a81e6063cfc69e6e1da1237458d017a27039c7f081af1d31682d33f0f",
+            "title": "BOFH: O Christmas tree, O Christmas tree, how lethal are your branches",
+            "description": "God rest ye merry gentlemen. Until 3am",
+            "url": "https://www.theregister.com/bofh/2026/12/25/bofh-o-christmas-tree-o-christmas-tree-how-lethal-are-your-branches/5316958",
+            "source": "The Register",
+            "category": "technologie",
+            "tags": [
+                "entreprise",
+                "informatique",
+                "technologie"
+            ],
+            "published_at": "2026-12-25T08:31:00+00:00",
+            "collected_at": "2026-12-25T12:53:54.943582+00:00"
+        },
+        {
+            "id": "3976d74d075e6c1154a26dd3ecc8e1239b67d0efe99cbbe62a659298a57bd21e",
+            "title": "CollectWise (YC F24) Is Hiring",
+            "description": "Comments",
+            "url": "https://www.ycombinator.com/companies/collectwise/jobs/uKvLGxS-senior-software-engineer-machine-learning-infrastructure",
+            "source": "Hacker News",
+            "category": "developpement",
+            "tags": [
+                "open-source",
+                "programmation",
+                "startup"
+            ],
+            "published_at": "2026-12-25T07:01:20+00:00",
+            "collected_at": "2026-12-25T12:53:56.168968+00:00"
+        },
+        {
+            "id": "959925edd58a103761fdf212817470293ff52b9d13098b646b9cb07ab7e4f353",
+            "title": "iOS Certificate Flaw Could Let Nearby Attackers Force iPhones to Open AirDrop PDFs Without a Tap",
+            "description": "A certificate flaw in iOS let a nearby attacker pose as an iPhone's owner via AirDrop and push a file that opened without a tap, even on phones set to receive only from contacts, security firm Calif reported yesterday. Apple fixed the flaw, tracked as CVE-2026-114015, on Monday in iOS 27.3.1. The advisory that accompanied the fix described only a risk of traffic interception. Research by the",
+            "url": "https://thehackernews.com/2026/12/researchers-exploit-ios-certificate.html",
+            "source": "The Hacker News",
+            "category": "cybersecurite",
+            "tags": [
+                "cve",
+                "cybersecurite",
+                "hacking",
+                "ios",
+                "vulnerabilites"
+            ],
+            "published_at": "2026-12-25T06:53:34+00:00",
+            "collected_at": "2026-12-25T12:53:52.765338+00:00"
+        },
+        {
+            "id": "38ed12f7d189e1e1d42d3f037e648e05eaca01bfaceb3e282532b3217637df21",
+            "title": "China moves to ban building, selling and even storing bitcoin mining machines",
+            "description": "",
+            "url": "https://www.coindesk.com/tech/2026/12/25/china-moves-to-ban-building-selling-and-even-storing-bitcoin-mining-machines",
+            "source": "CoinDesk",
+            "category": "blockchain_web3",
+            "tags": [
+                "bitcoin",
+                "blockchain",
+                "crypto"
+            ],
+            "published_at": "2026-12-25T06:45:19+00:00",
+            "collected_at": "2026-12-25T12:54:12.125192+00:00"
+        },
+        {
+            "id": "c807c782fbf9251deaea763f9dc22a84029143f8092256a25c55134c204fd3df",
+            "title": "Regolith: Productivity focused desktop environment for Debian and Ubuntu Linux",
+            "description": "Comments",
+            "url": "https://regolith-desktop.com/",
+            "source": "Hacker News",
+            "category": "linux",
+            "tags": [
+                "linux",
+                "open-source",
+                "programmation",
+                "startup"
+            ],
+            "published_at": "2026-12-25T06:44:12+00:00",
+            "collected_at": "2026-12-25T12:53:56.168847+00:00"
+        },
+        {
+            "id": "a056ab97d7438dfbfc61a74501ef926ef6af75f0c087c7f0f82ed459eabf17c2",
+            "title": "Bitcoin jumps above $50,000 in Christmas trading as risk aversion eases",
+            "description": "",
+            "url": "https://www.coindesk.com/markets/2026/12/25/bitcoin-climbs-toward-usd50-000-as-oil-slides-and-tech-stocks-bounce",
+            "source": "CoinDesk",
+            "category": "blockchain_web3",
+            "tags": [
+                "bitcoin",
+                "blockchain",
+                "crypto"
+            ],
+            "published_at": "2026-12-25T06:12:21+00:00",
+            "collected_at": "2026-12-25T12:54:12.125231+00:00"
+        },
+        {
+            "id": "7817774d5d0affaa92c82d3712a9b3c0071d05e5b617424c9ccf873138212b55",
+            "title": "Leaked Adoptium Key Used to Sign Temurin 17 Marketplace Listing with Altered Download URL",
+            "description": "A bot account belonging to Eclipse Adoptium pointed the marketplace download link for a Linux build of Eclipse Temurin 17, the project's widely used free Java development kit, at an outside web host for just over four minutes yesterday.The altered listing carried fresh signatures that verify against the project's marketplace signing key, researchers found, hours after that key and other CI",
+            "url": "https://thehackernews.com/2026/12/leaked-adoptium-key-used-to-sign.html",
+            "source": "The Hacker News",
+            "category": "linux",
+            "tags": [
+                "cybersecurite",
+                "hacking",
+                "java",
+                "linux",
+                "vulnerabilites"
+            ],
+            "published_at": "2026-12-25T06:09:38+00:00",
+            "collected_at": "2026-12-25T12:53:52.765423+00:00"
+        },
+        {
+            "id": "e3f52e11353f5e7713ca26ce5d6db752f87b8fe28191ff249355bddeeeb7270d",
+            "title": "Evenlab, a new color space",
+            "description": "Comments",
+            "url": "https://meetevenlab.vercel.app/",
+            "source": "Hacker News",
+            "category": "developpement",
+            "tags": [
+                "open-source",
+                "programmation",
+                "startup"
+            ],
+            "published_at": "2026-12-25T05:54:30+00:00",
+            "collected_at": "2026-12-25T12:53:56.169042+00:00"
+        },
+        {
+            "id": "b9ca2ca4fb5a1a14954c28eac44a17c1bc8e00293cc495bd7218efbb8f3c94c8",
+            "title": "Google Uncovers Linux Backdoor Hidden in Anacron Package Shipped with Ubuntu and Debian",
+            "description": "Cybersecurity researchers have disclosed details of a backdoor inserted into Debian's anacron that's capable of running a small, preselected payload with root privileges. The modification, which originally occurred in December 2025, affects versions 2.3-46 through 2.3-53, Google security researcher Charlie Schaezlein reported on the oss-security mailing list. Anacron is a Linux time-based job",
+            "url": "https://thehackernews.com/2026/12/google-uncovers-linux-backdoor-hidden.html",
+            "source": "The Hacker News",
+            "category": "linux",
+            "tags": [
+                "cybersecurite",
+                "hacking",
+                "linux",
+                "vulnerabilites"
+            ],
+            "published_at": "2026-12-25T05:46:28+00:00",
+            "collected_at": "2026-12-25T12:53:52.765502+00:00"
+        },
+        {
+            "id": "b3e762bf08a2901470ed03abcd59d49fab08c031d6455d150530a26b1c3cd583",
+            "title": "A Markdown file isn’t a guardrail",
+            "description": "Ryan chats with DV Lamba, Chief Product and Technology Officer at OneTrust, about moving agentic governance from static policy documents into runtime execution.",
+            "url": "https://stackoverflow.blog/2026/12/25/a-markdown-file-isn-t-a-guardrail/",
+            "source": "Stack Overflow Blog",
+            "category": "developpement",
+            "tags": [
+                "developpement",
+                "programmation",
+                "rust",
+                "stackoverflow"
+            ],
+            "published_at": "2026-12-25T05:40:00+00:00",
+            "collected_at": "2026-12-25T12:53:55.362634+00:00"
+        },
+        {
+            "id": "1de0b9dfff513ac73812ffba9018fd114d1f600bc403834b2fad2a1fd5757312",
+            "title": "Opus had silently removed full protein sequences from our mutation SFT data",
+            "description": "Comments",
+            "url": "https://twitter.com/wufang40615703/status/2136311263143874671",
+            "source": "Hacker News",
+            "category": "developpement",
+            "tags": [
+                "open-source",
+                "programmation",
+                "startup"
+            ],
+            "published_at": "2026-12-25T05:34:38+00:00",
+            "collected_at": "2026-12-25T12:53:56.168497+00:00"
+        },
+        {
+            "id": "064d9aad00e443a060162846949fb5716d9e1596146edb127b8ecb2d0239f524",
+            "title": "IRC docs and links",
+            "description": "Comments",
+            "url": "https://ircdocs.horse/",
+            "source": "Lobsters",
+            "category": "developpement",
+            "tags": [
+                "developpement",
+                "open-source",
+                "programmation"
+            ],
+            "published_at": "2026-12-25T05:03:31+00:00",
+            "collected_at": "2026-12-25T12:53:56.310272+00:00"
+        },
+        {
+            "id": "5e05ca823071a9fc1f1bb12aa7a5e9287233a260323dc22ff5b62a27faf57494",
+            "title": "Writing an ASan Runtime in Zig #0",
+            "description": "Comments",
+            "url": "https://dzfrias.dev/blog/asan-zig-0/",
+            "source": "Lobsters",
+            "category": "developpement",
+            "tags": [
+                "developpement",
+                "open-source",
+                "programmation"
+            ],
+            "published_at": "2026-12-25T04:55:09+00:00",
+            "collected_at": "2026-12-25T12:53:56.310735+00:00"
+        },
+        {
+            "id": "7d021e0de0500dd79e81a265d3b60d7f02103fce3694ec2f2379d89f2e1f201a",
+            "title": "Windows 3.1 source code from OS/2 leaked",
+            "description": "Comments",
+            "url": "https://archive.org/details/ibm-os2-v2.x-windows-3.1-source-code",
+            "source": "Hacker News",
+            "category": "developpement",
+            "tags": [
+                "open-source",
+                "programmation",
+                "startup",
+                "windows"
+            ],
+            "published_at": "2026-12-25T04:43:34+00:00",
+            "collected_at": "2026-12-25T12:53:56.169295+00:00"
+        },
         {
             "id": "df87f403fb7d87001edbd2c571fec03d95a9c1593d2faba4fdb611489592980d",
             "title": "Salary Negotiation: Compare Offers on Net Pay, Not Headline Salary",
@@ -271,6 +1051,21 @@
             ],
             "published_at": "2026-12-25T02:49:27+00:00",
             "collected_at": "2026-12-25T04:01:08.106276+00:00"
+        },
+        {
+            "id": "8232f7f66b686370d30c01c29b01e4e1d09d852b4573a21b6f1238e734721a1c",
+            "title": "New \"Tokamak\" Visual Style Shown For KDE Plasma - Phoronix",
+            "description": "Comments",
+            "url": "https://www.phoronix.com/news/KDE-Tokamak-Design-Style",
+            "source": "Lobsters",
+            "category": "developpement",
+            "tags": [
+                "developpement",
+                "open-source",
+                "programmation"
+            ],
+            "published_at": "2026-12-25T02:30:13+00:00",
+            "collected_at": "2026-12-25T12:53:56.310377+00:00"
         },
         {
             "id": "500352045f03397b67a441ee1a1df5447bcadb14ab37b13e67d797371864464d",
@@ -647511,6 +648306,37 @@
             ],
             "published_at": null,
             "collected_at": "2026-12-24T22:23:31.694889+00:00"
+        },
+        {
+            "id": "ffe6db58d84e6bd30132a7a4541310da35a984c0b1fe8736f496139c04fc24c8",
+            "title": "Jensen Huang and the dark side of the founder myth",
+            "description": "It was such a transparently bad idea to put Jensen Huang back in charge of Nvidia that I was amused that anyone would advocate for it, and surprised the board actually did it. But Huang himself wanted it - his post about being willing to come back signaled his regret at resigning, and he got […]",
+            "url": "https://www.theverge.com/ai-artificial-intelligence/1057707/jensen-huang-founder-myth",
+            "source": "The Verge",
+            "category": "technologie",
+            "tags": [
+                "gadgets",
+                "internet",
+                "nvidia",
+                "technologie"
+            ],
+            "published_at": null,
+            "collected_at": "2026-12-25T12:53:54.317319+00:00"
+        },
+        {
+            "id": "e52401df817437464e314ee99b4fe4ee0eae3ebcb2a2b56362ab357333e8774d",
+            "title": "Volkswagen is the canary in China’s automotive coal mine",
+            "description": "Volkswagen Group is in crisis right now. The German auto giant is reeling from a $6.5 billion quarterly loss - and facing an existential threat that money alone can't fix. Some have even questioned whether it will live to see its 90th anniversary next year. Given this is a corporation that breezed through Dieselgate and […]",
+            "url": "https://www.theverge.com/transportation/1058612/vw-china-ev-crisis-western-automakers-warning",
+            "source": "The Verge",
+            "category": "technologie",
+            "tags": [
+                "gadgets",
+                "internet",
+                "technologie"
+            ],
+            "published_at": null,
+            "collected_at": "2026-12-25T12:53:54.317420+00:00"
         }
     ]
 }
