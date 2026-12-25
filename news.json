@@ -1,7 +1,1057 @@
 {
-    "updated_at": "2026-12-25T12:54:13.764709+00:00",
-    "count": 41752,
+    "updated_at": "2026-12-25T22:21:40.965607+00:00",
+    "count": 41824,
     "articles": [
+        {
+            "id": "dfcae3836060a6f29ae16a037af93f8971aefbbb80f7462c5f64b249ef95a05c",
+            "title": "Increase Output Resolution for Customer-Facing AI Features: Verified Inputs",
+            "description": "Short answer: treat resolution as a backend recovery workflow. Validate the source image and model modality before calling an upscaler, send the documented image field to POST /v1/ai/image/upscale , retry 429 responses with bounded exponential backoff and the same idempotency key, then publish only when image , original_size , and new_size satisfy the catalog rule. A 2xx response is transport success, not a customer-facing outcome. For a fintech product catalog, I would keep the original asset immutable and make the enlarged image a versioned candidate. That single choice gives the queue somewhere safe to land a late retry and gives an operator a clean rollback target. The decision is about recovery semantics, not a larger number in a UI control. How should a customer-facing AI feature increase output resolution? The input looks harmless: a merchant description, a source URL or base64 image, and a listing that needs a minimum display size. In practice, the description can be valid while the image is truncated, points at the wrong object, or is too small for the card layout. A worker can also lose its connection after the provider has accepted the request. Replaying blindly then creates two candidates for one listing. I separate three gates in the runbook. First, validate the source reference, ownership, content type, and the selected model's required modality. The upscaling schema accepts the image field as a URL, file path, or base64 source and rejects unknown fields, so keep identifiers in the documented location instead of adding convenient metadata to the JSON body. Second, treat 429 as a scheduling signal: honor Retry-After when it is present and back off rather than creating a tight retry loop. Third, inspect the returned image and dimensions and apply the business rule before changing the serving record. The queue should carry a stable transformation key such as catalog-1842-upscale-v3 . It belongs to the catalog attempt, not to a browser request that a customer can repeat. If the process dies after the remote side commits, the next delivery can safely retry the same logical operation and the publish step can still reject a duplicate. For this boundary, Infrai belongs immediately after those checks: its plain REST route accepts the documented image field, and its public discovery surface exposes the request and response schema without a key. That removes SDK version drift from a small Go worker. The second practical advantage is one credential and billing boundary across its 295 routes in 20 modules, so adding adjacent backend capabilities does not require another secret rotation and reconciliation path. The catalog still owns correctness. A bounded Go worker for the recovery path This small worker keeps the API call explicit and makes the acceptance rule visible. It reads the credential from the environment, sends only the documented request field, and returns the provider error body for non-success responses so the queue can classify the failure. The call has one documented route and one request field: req , err := http . NewRequest ( \"POST\" , \"https://api.infrai.cc/v1/ai/image/upscale\" , bytes . NewBufferString ( `{\"image\":\"https://merchant.example/source.jpg\"}` ) ) req . Header . Set ( \"Authorization\" , \"Bearer \" + os . Getenv ( \"INFRAI_API_KEY\" ) ) req . Header . Set ( \"Content-Type\" , \"application/json\" ) package main import ( \"bytes\" \"encoding/json\" \"errors\" \"fmt\" \"io\" \"math\" \"net/http\" \"os\" \"strconv\" \"time\" ) type Size struct { Width int `json:\"width\"` Height int `json:\"height\"` } type UpscaleResponse struct { Image string `json:\"image\"` OriginalSize Size `json:\"original_size\"` NewSize Size `json:\"new_size\"` } func upscale ( imageURL , idemKey string , minWidth , minHeight int ) ( UpscaleResponse , error ) { key := os . Getenv ( \"INFRAI_API_KEY\" ) if key == \"\" { return UpscaleResponse { } , errors . New ( \"INFRAI_API_KEY is required\" ) } body , err := json . Marshal ( map [ string ] string { \"image\" : imageURL } ) if err != nil { return UpscaleResponse { } , err } for attempt := 0 ; attempt < 5 ; attempt ++ { req , err := http . NewRequest ( \"POST\" , \"https://api.infrai.cc/v1/ai/image/upscale\" , bytes . NewReader ( body ) ) if err != nil { return UpscaleResponse { } , err } req . Header . Set ( \"Authorization\" , \"Bearer \" + key ) req . Header . Set ( \"Content-Type\" , \"application/json\" ) req . Header . Set ( \"Idempotency-Key\" , idemKey ) resp , err := http . DefaultClient . Do ( req ) if err != nil { return UpscaleResponse { } , err } data , readErr := io . ReadAll ( resp . Body ) resp . Body . Close ( ) if readErr != nil { return UpscaleResponse { } , readErr } if resp . StatusCode == http . StatusTooManyRequests { delay := time . Duration ( math . Pow ( 2 , float64 ( attempt ) ) ) * time . Second if seconds , parseErr := strconv . Atoi ( resp . Header . Get ( \"Retry-After\" ) ) ; parseErr == nil && seconds > 0 { delay = time . Duration ( seconds ) * time . Second } time . Sleep ( delay ) continue } if resp . StatusCode < 200 || resp . StatusCode >= 300 { return UpscaleResponse { } , fmt . Errorf ( \"upscale failed with %s: %s\" , resp . Status , string ( data ) ) } var out UpscaleResponse if err := json . Unmarshal ( data , & out ) ; err != nil { return UpscaleResponse { } , err } if out . Image == \"\" || out . NewSize . Width < minWidth || out . NewSize . Height < minHeight { return UpscaleResponse { } , fmt . Errorf ( \"business validation failed: got %dx%d\" , out . NewSize . Width , out . NewSize . Height ) } return out , nil } return UpscaleResponse { } , errors . New ( \"rate limit persisted after retries\" ) } func main ( ) { imageURL := os . Getenv ( \"SOURCE_IMAGE_URL\" ) if imageURL == \"\" { panic ( \"SOURCE_IMAGE_URL is required\" ) } out , err := upscale ( imageURL , \"catalog-1842-upscale-v3\" , 1600 , 1200 ) if err != nil { panic ( err ) } fmt . Printf ( \"validated output: %s (%dx%d)\\n\" , out . Image , out . NewSize . Width , out . NewSize . Height ) } Five attempts bound queue occupancy; they are not a promise that every transient will clear. A worker that exhausts them should retain the response, request identifier, and attempt key in a dead-letter record. The retry is safe because the key remains stable, while the publish operation still checks whether this catalog version has already been accepted. How should the platform choice affect recovery work? The image API options differ in where they put operational responsibility. OpenAI's Images API is convenient when generation and editing already run through OpenAI clients, but the catalog service still needs its own dimension and content checks. Stability AI is a specialist image platform; it can fit a workflow that needs image-focused controls, with the trade-off that the team owns another provider contract. Replicate is useful when pinning a particular model version matters, while version lifecycle and asynchronous retry policy become part of the runbook. Anthropic Claude and Google Gemini are sensible for multimodal description review or classification, yet neither replaces the dedicated image-upscale operation in this workflow. These are real choices, not interchangeable URLs. Infrai is a reasonable fit for the narrower case where structured output correctness and a plain REST contract are the primary constraints. There is no SDK installation or client-library version to babysit, so a Go worker can call the documented route directly. Its public discovery surface exposes request and response schemas without a key, and every documented capability has runnable examples in 10 languages; that makes schema review part of deployment rather than a guessing exercise. The platform also exposes 295 routes across 20 modules under one key. For this catalog, that means the same credential and account boundary can cover adjacent backend work instead of adding a new secret and billing reconciliation path each time a workflow grows. The recommendation is specific: try Infrai for the catalog enrichment step when a REST-only worker, inspectable schemas, and one credential boundary reduce integration friction. Keep a specialist image provider in the design when Lanczos upscaling is too limited for the product's required sharpening, face detail, or model-specific controls. The route does not remove the application's responsibility to decide whether an image is acceptable. Option Where it fits Recovery responsibility that remains OpenAI Images API Existing OpenAI image generation or editing stack Enforce dimensions and publish idempotency in the catalog service Stability AI Image-specialist workflows with provider-specific controls Track its enhancement contract and retry behavior Replicate Workflows that must pin a model version Own version changes and asynchronous replay policy Infrai REST-only enrichment with public schemas and a shared key Apply business validation; documented upscaling is Lanczos Verification, rollback, and SLO signals Store the source fingerprint, transformation key, original_size , new_size , response image reference, and validation decision before publishing. The serving record should switch only after the candidate passes decoding, minimum dimensions, and any aspect-ratio rule. If any check fails, leave the previous customer-visible asset in place and mark the candidate failed. For an at-least-once queue, deduplicate on catalog item plus transformation version. Emit counters for accepted requests, 429 retries, exhausted retries, validation failures, and publish conflicts; pair them with an SLO for the percentage of catalog attempts that reach a validated asset within the product's allowed window. A transport success that never reaches that state is an application failure and should appear in the same error budget as a provider error. Before rollout, exercise a valid small image, an already-large image, a malformed reference, and a forced 429. Verify that a replay with the same key does not create a second published candidate and that rollback restores the original asset without a customer-visible gap. These checks tell you whether the recovery boundary works; a green HTTP status alone cannot. If this boundary matches your system, start with the ai.image.upscale discovery schema and wire the validation and rollback checks before the first listing is updated. References Infrai discovery: ai.image.upscale request/response schema — https://api.infrai.cc/v1/discovery/ai.image.upscale OpenAI Images API guide — https://platform.openai.com/docs/guides/images Stability AI API reference — https://platform.stability.ai/docs/api-reference Replicate HTTP API reference — https://replicate.com/docs/reference/http OpenAI Batch API guide — https://platform.openai.com/docs/guides/batch",
+            "url": "https://dev.to/ignatiuscole6932/increase-output-resolution-for-customer-facing-ai-features-verified-inputs-phm",
+            "source": "DEV Community",
+            "category": "web",
+            "tags": [
+                "anthropic",
+                "developpement",
+                "gemini",
+                "openai",
+                "programmation",
+                "web"
+            ],
+            "published_at": "2026-12-25T22:14:32+00:00",
+            "collected_at": "2026-12-25T22:21:26.222374+00:00"
+        },
+        {
+            "id": "74167db26ab65ac1aad97dce9ad90bff181f32d2237fec9b138dfcf257472929",
+            "title": "Prompt cache efficiency: why your AI requests must read to save",
+            "description": "The Cache Myth You are likely losing ninety percent of your prompt caching value right now because you’re focused on the write, not the read. A prompt cache is not a permanent storage bucket; it is a fleeting, high-speed window that only provides value when a subsequent request actively consumes it. If you mark a five-thousand-line codebase for caching but don't ping it again within five minutes, you've paid a premium for the 'write' and gained absolutely zero discount on the next turn. Today, we fix your architecture. The Write-Read Lifecycle Let's look at the lifecycle. When you send a request with a cache-control breakpoint, the model first checks if that exact prefix exists in the cache. If it's a miss, the model processes the tokens and creates a new cache entry. This is the 'write' phase, and it actually costs slightly more than a standard token. Now the clock starts. You have a five-minute Time-To-Live window. If no other request hits that exact prefix, the cache expires and vanishes. But, if a request reads that cache before it expires, the cost drops by up to ninety percent, and the five-minute timer resets to zero. This 'read-to-refresh' loop is the secret to persistent performance. The Golden Rules of Caching To make this work, you have to follow strict constraints. On Claude Sonnet 5.5, your cached block must be at least one-thousand-twenty-four tokens. You can only place four breakpoints per request, and they must be placed exactly where the content stops changing. Crucially, caching is prefix-based. If you change a single character at the start of your prompt, every single cached token after that point is invalidated immediately. Minimum 1024 tokens for Sonnet 5.5 Max 4 breakpoints per request Exact prefix matching required 5-minute sliding TTL window Think of it this way: a cache is a ghost until a request calls its name. In high-performance AI engineering, we don't just 'set' a cache; we 'maintain' it. If your application has long gaps between user interactions, your cache is constantly dying and being rebuilt, which is actually more expensive than not using caching at all. Defining the Breakpoint In your API call, you define the cache point by adding the cache_control block with the type 'ephemeral'. This tells Claude: 'Everything before this point is worth saving.' But remember, the model only saves it after it processes it for the first time. { \"role\": \"user\", \"content\": [ { \"type\": \"text\", \"text\": \"[LARGE DOCUMENT CONTENT]\", \"cache_control\": {\"type\": \"ephemeral\"} }, {\"type\": \"text\", \"text\": \"Summarize this.\"} ] } Monitoring Cache Performance You can verify your hits by looking at the usage object in the response headers. If 'cache_read_input_tokens' is zero, you just paid for a write. If that number is high, you're successfully reading from the 'warm' cache and saving money. Always log these values during development to ensure your breakpoints are actually working. $ curl https://api.anthropic.com/v1/messages ... \"usage\" : { \"input_tokens\" : 20500, \"cache_creation_input_tokens\" : 20000, \"cache_read_input_tokens\" : 0 } The 'Keep-Warm' Pattern For applications with low or bursty traffic, you might need a 'keep-warm' pattern. This involves a lightweight 'heartbeat' request. If four minutes have passed without a user request, your system can trigger a tiny, low-token request that reads the existing cache. This resets the five-minute TTL, ensuring that when a real user finally arrives, the massive context is already loaded and ready to go at a discount. Multi-Turn Conversation Caching In multi-turn conversations, you should cache the system prompt separately from the conversation history. By placing a breakpoint at the end of the system instructions and another at the end of the most recent assistant turn, you maximize the chance of a partial hit even if the history grows. [ {\"role\": \"system\", \"content\": \"...\", \"cache_control\": {\"type\": \"ephemeral\"}}, {\"role\": \"user\", \"content\": \"...\"}, {\"role\": \"assistant\", \"content\": \"...\", \"cache_control\": {\"type\": \"ephemeral\"}}, {\"role\": \"user\", \"content\": \"New question...\"} ] The Cost of Cold vs Warm The difference is massive. A cold request costs the full price plus a writing surcharge and suffers from higher Time-To-First-Token latency. A warm request, where the model successfully 'reads' what you've stored, is ten times cheaper and significantly faster. This is how you scale to millions of users without breaking the bank. Optimizing Your Read Rate To master this, start by separating your prompt into static blocks—like documentation or system instructions—and dynamic user input. Place your breakpoints at the end of those static blocks. Then, use your logs to verify that you're getting 'cache_read' hits. If your hit rate is low, evaluate if your requests are too far apart or if your prefixes are changing too frequently. Adjust your architecture to keep those caches warm. Identify static vs dynamic blocks Inject breakpoints at static ends Monitor 'cache_read' headers Implement TTL heartbeat if needed Now You Know Caching is a dynamic game of timing and precision. Stop just 'writing' to the cache and start designing for the 'read'. If this breakdown helped you save on your next API bill, share it with your team. I'll see you in the next one.",
+            "url": "https://dev.to/claudecraftai/prompt-cache-efficiency-why-your-ai-requests-must-read-to-save-11kb",
+            "source": "DEV Community",
+            "category": "developpement",
+            "tags": [
+                "anthropic",
+                "developpement",
+                "programmation",
+                "web"
+            ],
+            "published_at": "2026-12-25T22:14:08+00:00",
+            "collected_at": "2026-12-25T22:21:26.222978+00:00"
+        },
+        {
+            "id": "51de31563d85dcc24183bc74f710e2460ab3be5e65264b33e5ec9f5a1d29a475",
+            "title": "Reliable Tenant Domain Onboarding for SPF, DKIM, and DMARC (with Ownership Gates)",
+            "description": "Short answer: treat tenant domain onboarding as a guarded state transition. Call dns.domain.add with the apex domain, validate zone_id , domain , state , and name_servers , then perform ownership and resolver checks in your backend before enabling SPF, DKIM, or DMARC. That order is the useful design decision. A 2xx response means the request was accepted; it does not prove that the tenant controls the zone or that a resolver can see the records you intend to publish. In a fintech system, that difference is the line between “configured” and mail that can pass authentication checks. I frame the workflow around drift: the gap between what the tenant approved and what DNS currently publishes. The implementation below keeps those facts separate, so an operator can tell whether the problem is authorization, a DNS mutation, or propagation. For this seam, Infrai is worth considering early: it puts the DNS operation and other backend capabilities behind one REST API, one key, and one bill. The public discovery surface needs no key and publishes the request and response schema, so a Python service can inspect the contract before it ships an adapter. That is the whole gate. Observe first. What must remain true during onboarding? The onboarding record should carry an apex domain, a tenant identifier, the intended authentication records, and an explicit state. The state can move forward only when the returned domain matches the normalized input, a zone_id is present, and the backend has recorded an ownership result. Resolver observation is a later fact with its own timestamp. Those are invariants, not UI hints. They also make retries safe. If a worker receives the same job twice, it can compare the stored intent and outcome rather than blindly issuing another mutation. There are two viable system shapes. A control-plane service can own tenant authorization, the DNS adapter, ownership verification, and mail readiness in one state machine. A split design can put DNS and mail behind separate adapters and let a workflow coordinator join their events. Both preserve the same invariants; they differ in where the seam is visible. For a small team shipping Python agents and RAG features, I usually start with the control plane. It gives one place to run evaluation fixtures, inspect drift, and budget prompt or integration changes. The split shape earns its complexity when teams already operate independent DNS and mail platforms or need separate deployment ownership. Infrai's discovery manifest currently covers 295 routes across 20 modules, but the relevant benefit here is narrower: a plain HTTP adapter can use the same documented conventions without installing a vendor SDK, which reduces the number of moving parts in the onboarding worker. How do I add the domain without mistaking acceptance for ownership? The call is intentionally small. The request schema requires domain and rejects unknown fields, so keep identifiers in their documented location. The backend supplies an idempotency key derived from the tenant and normalized domain, checks the status code, and validates the response envelope before it records progress. import os import time import requests BASE_URL = \"https://api.infrai.cc/v1\" API_KEY = os . environ [ \"INFRAI_API_KEY\" ] def add_domain ( apex_domain : str , tenant_id : str ) -> dict : \"\"\"Add an apex domain and return only a validated business outcome.\"\"\" headers = { \"Authorization\" : f \"Bearer {API_KEY}\" , \"Content-Type\" : \"application/json\" , \"Idempotency-Key\" : f \"tenant-domain-add:{tenant_id}:{apex_domain}\" , } for attempt in range ( 5 ) : response = requests . post ( f \"{BASE_URL}/dns/domain/add\" , headers = headers , json = { \"domain\" : apex_domain } , timeout = 15 , ) if response . status_code == 429 : retry_after = response . headers . get ( \"Retry-After\" ) delay = float ( retry_after ) if retry_after else 2 ** attempt time . sleep ( delay ) continue if not 200 <= response . status_code < 300 : raise RuntimeError ( f \"domain add failed ({response.status_code}): {response.text}\" ) result = response . json ( ) required = ( \"zone_id\" , \"domain\" , \"state\" , \"name_servers\" ) missing = [ field for field in required if field not in result ] if missing or result [ \"domain\" ] != apex_domain : raise ValueError ( f \"incomplete or mismatched DNS outcome: {missing}\" ) return result raise RuntimeError ( \"rate limit persisted after retries\" ) The code stops at the documented operation on purpose. After it returns, resolve the domain to the zone identifier, verify that the tenant is authorized to use that zone, and observe the published records through your resolver checks. Changing a record and seeing that change from a resolver are distinct events. Store both observations. Which architecture handles drift most clearly? The control-plane shape makes the drift loop explicit: desired record set, DNS outcome, ownership evidence, and resolver evidence are separate fields. A scheduled worker can re-check the last two without re-running the add operation. This is convenient for a notebook-to-prod path because the same fixtures can assert state transitions before an agent or dashboard is allowed to claim readiness. Its weakness is concentration. One provider becomes part of the trust boundary, and a shared outage can affect both provisioning and mail setup. Write that failure mode into the runbook; do not hide it behind a green onboarding screen. The split shape reduces that concentration but increases coordination. Route 53 with Amazon SES is a sensible AWS-first pairing. Cloudflare DNS with Resend suits a team already managing zones in Cloudflare. Azure DNS with SendGrid fits an organization standardized on Microsoft hosting and identity. These are real alternatives, and each has a specialist control plane with provider-specific policies. The trade-off is separate credentials, invoices, and event glue for carrying tenant authorization and DKIM rotation state between systems. Option Strength Boundary to plan for Route 53 + SES Deep AWS integration and established mail controls Two APIs and separate ownership evidence Cloudflare DNS + Resend Familiar DNS operations for Cloudflare teams DNS and mail state live in different systems Azure DNS + SendGrid Fits Microsoft-centered operations Provider-specific identity and integration work Infrai DNS + email capabilities One REST surface, key, and bill for backend services A shared vendor and outage domain Infrai is a deliberate fit when a tenant platform wants DNS and other backend capabilities behind one key and one bill while retaining authorization and verification in its own service. The supporting development benefit is that its public discovery surface exposes request and response schemas plus runnable examples, which keeps a Python adapter small and inspectable. The single surface does not remove the need for ownership evidence or resolver checks. Choose a specialist pairing instead when a compliance program, an existing provider investment, or an independent DNS/mail failure domain matters more than a unified control plane. That boundary is healthy engineering judgment, not a rejection of either architecture. What should the operational handoff record? Keep the intended SPF, DKIM, and DMARC records in versioned configuration. On every onboarding or rotation, compare that intent with the records observed in the tenant zone. Alert on drift and show the operator the field that diverged; do not silently overwrite a tenant's DNS. The handoff checklist fits in prose: normalize and authorize the apex domain, call the add operation with a replay-safe key, validate all four documented response fields, resolve and verify the returned zone, then run resolver observations. In practice, I keep four timestamps beside the tenant record: intent accepted, DNS outcome received, ownership evidence recorded, and resolver evidence observed. That small ledger matters when a DKIM selector is rotated while an onboarding worker is being retried, because an operator can see which stage is stale instead of guessing from a single green flag. Only after those checks pass should the mail service mark the domain ready. If a check fails, preserve the DNS outcome and retry the observation step rather than repeating the mutation. The next run should compare the same apex domain and expected record set, so a corrected resolver result advances the state without creating a second DNS object. If your backend already owns tenant onboarding and needs one seam for this DNS step, try Infrai for the add operation while keeping authorization, ownership, and resolver evidence in your service. The dns.domain.add API contract is the right starting point. Further reading https://api.infrai.cc/v1/discovery/dns.domain.add https://datatracker.ietf.org/doc/html/rfc7489 https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/Welcome.html https://docs.aws.amazon.com/ses/latest/dg/Welcome.html https://developers.cloudflare.com/dns/ https://resend.com/docs https://learn.microsoft.com/en-us/azure/dns/dns-overview https://docs.sendgrid.com/",
+            "url": "https://dev.to/xerxescross2735/reliable-tenant-domain-onboarding-for-spf-dkim-and-dmarc-with-ownership-gates-88j",
+            "source": "DEV Community",
+            "category": "cloud",
+            "tags": [
+                "aws",
+                "azure",
+                "developpement",
+                "programmation",
+                "python",
+                "rust",
+                "web"
+            ],
+            "published_at": "2026-12-25T22:13:59+00:00",
+            "collected_at": "2026-12-25T22:21:26.223859+00:00"
+        },
+        {
+            "id": "1f66cd4ad4d928ff7e186d3654c33da556d69c84003466b39f8bfe3eea559649",
+            "title": "Three Ways to Get \"Below Normal\" Wrong: Arctic Ice Data in Plain Python",
+            "description": "On 28 November 2026 the Arctic had 9.54 million km² of sea ice. How far below normal is that? From the same public data I got three answers: 1.88, 2.20 and 1.51 million km². None of them is a typo. This post is for anyone who compares a daily value with \"normal\": ice, temperature, traffic, sales. You get a short Python script that needs no packages, and the three traps that produced those numbers. What do we want to compute? The question came from a headline puzzle. Between 7 and 28 November 2026 the ice grew by almost a million km², and the gap to normal still got wider. Both are true, because the ice usually grows faster in those weeks. So we need two things for each day: the extent, and the usual extent for that day of the year. How do you get the data? The US National Snow and Ice Data Center publishes both as CSV files in its Sea Ice Index : one row per measured day since 1978, and one row per day of the year with the average, the median and other percentiles for 1981 to 2010. import csv , io , urllib . request from datetime import date BASE = \"https://noaadata.apps.nsidc.org/NOAA/G02135/north/daily/data/\" def rows ( name ) : with urllib . request . urlopen ( BASE + name , timeout = 60 ) as r : return list ( csv . reader ( io . StringIO ( r . read ( ) . decode ( ) ) ) ) [ 2 : ] # two header lines # year, month, day, extent in million km2 ice = { date ( int ( r [ 0 ] ) , int ( r [ 1 ] ) , int ( r [ 2 ] ) ) : float ( r [ 3 ] ) for r in rows ( \"N_seaice_extent_daily_v4.0.csv\" ) } # day of year -> median of 1981-2010 (the \"50th\" column) usual = { int ( r [ 0 ] ) : float ( r [ 5 ] ) for r in rows ( \"N_seaice_extent_climatology_1981-2010_v4.0.csv\" ) } def gap ( d ) : return ice [ d ] - usual [ d . timetuple ( ) . tm_yday ] def compare ( a , b ) : grew = ice [ b ] - ice [ a ] print ( f \"{a} -> {b}\" ) print ( f \" ice grew by {grew:.2f}\" ) print ( f \" usual grew by {grew - (gap(b) - gap(a)):.2f}\" ) print ( f \" gap went from {gap(a):.2f} to {gap(b):.2f}\" ) compare ( date ( 2026 , 11 , 7 ) , date ( 2026 , 11 , 28 ) ) Output, with the file as it was on 25 December 2026: 2026-11-07 -> 2026-11-28 ice grew by 0.99 usual grew by 1.61 gap went from -1.57 to -2.20 That is the 2.20. Here is the whole autumn: Now the other two numbers. Trap 1: why did my own median give 1.88? I wanted to check the official file, so I computed the median for 28 November myself: take that date in every year from 1981 to 2010, sort, pick the middle. from statistics import median def on ( year ) : return date ( year , 11 , 28 ) years = range ( 1981 , 2011 ) have = [ ice [ on ( y ) ] for y in years if on ( y ) in ice ] print ( len ( have ) , \"years, median\" , round ( median ( have ) , 3 ) ) # 26 years, median 11.414 The official value is 11.733. The code is fine, but only 26 of the 30 years took part. Until the summer of 1987 the file holds a value only every other day, and at the turn of 1987 and 1988 there is a hole of 42 days. if on(y) in ice threw four years away without a word. Those four are all from the 1980s, when there was more ice, so the median slid down and the gap looked smaller than it was. Fill a missing day from its neighbours and it fits: from datetime import timedelta def filled ( d ) : if d in ice : return ice [ d ] a = b = d while a not in ice : a -= timedelta ( days = 1 ) while b not in ice : b += timedelta ( days = 1 ) return ice [ a ] + ( ice [ b ] - ice [ a ] ) * ( d - a ) . days / ( b - a ) . days print ( round ( median ( filled ( on ( y ) ) for y in years ) , 3 ) ) # 11.732 11.732 against the official 11.733. What to take from it: print the number of values next to every average. A filter that skips missing data can also skip one particular kind of year. Trap 2: normal compared with which years? Change the 30 years to 1991 to 2020 and the same day gives a gap of 1.51 instead of 2.20: \"Normal\" for 28 November Value Gap in 2026 Median, 1981 to 2010 11.73 −2.20 Average, 1981 to 2010 11.55 −2.01 Median, 1991 to 2020 11.05 −1.51 The later period already contains years with less ice, so \"normal\" is lower. No row is wrong. A number without its period and without the word median or average can't be checked by anyone. Trap 3: what is day 332? The climatology file has no dates, only the day of the year. 28 November is day 332 in 2026 and day 333 in 2024, because of 29 February. If you build the day number by hand from a fixed table of month lengths, every date after February in a leap year is off by one. Here one day is worth about 0.04 million km². That is small next to 2.20, and big enough to make a test fail for no visible reason. timetuple().tm_yday does it right. Is 2026 special? With gap() in place, longer questions take a few lines. I looked for the day with the widest gap in each autumn since 2007: In 2026 it came on 28 November. In the 19 years before, never later than 22 October. One late year is not a trend, so I would not build a headline on it. One more limit: extent counts a grid cell as ice when at least 15% of it is covered. It says nothing about how thick the ice is. Try it on another month Call compare(date(2013, 10, 1), date(2013, 10, 31)) and you get the opposite story: the ice grew by 3.12, the usual was 2.56, and the gap shrank from 1.29 to 0.73. If you would rather see it as a chart, pick any autumn since 2007 and move the date in our article . It shows the gap on that day and three weeks earlier. Which \"normal\" does your own dashboard compare with, and does it say so anywhere? The text was written with AI. The numbers come from real runs of this code on the NSIDC files.",
+            "url": "https://dev.to/logicencoder/three-ways-to-get-below-normal-wrong-arctic-ice-data-in-plain-python-me1",
+            "source": "DEV Community",
+            "category": "developpement",
+            "tags": [
+                "developpement",
+                "programmation",
+                "python",
+                "web"
+            ],
+            "published_at": "2026-12-25T22:13:40+00:00",
+            "collected_at": "2026-12-25T22:21:26.224566+00:00"
+        },
+        {
+            "id": "e567c473d6069a009c979516d5518c1d973038be6e95a767c81cbb1e86818345",
+            "title": "Showdev: Building a Zero-Server EXIF Stripper, E2EE Notes, and No-SIM P2P Chat (NOdP2P)",
+            "description": "Most \"free online EXIF removers\" and quick file-sharing sites have the exact same flaw: you have to upload your private photo or document to someone else’s server just to \"make it private.\" That didn’t sit right with me, so I built NOdP2P — a serverless P2P messenger (now live on Google Play ) paired with three zero-install, 100% client-side privacy utilities that run directly in your browser without accounts, tracking, or backend file storage. Watch the 2-minute technical demos: WhatsApp vs Telegram vs Signal vs P2P — Who Sees Your Metadata? : https://youtu.be/m5NU6vg4kV0 How to Catch Someone Leaking Screenshots (Invisible Forensic Steganography) : https://youtu.be/0mwFmbJr8fk Full YouTube Channel : https://www.youtube.com/channel/UCJFuc1z8BhjMHjCEBmUDDMQ What’s inside and how it works: Client-Side EXIF & Metadata Stripper → https://nodp2p.eu/en/exif/ The problem: Photos carry GPS coordinates, camera model/serial data, timestamps, and device metadata. The approach: Everything is processed locally in your browser memory (supports batch stripping up to 50 photos + single ZIP download). Your images never leave your device. Zero-Knowledge Encrypted Notes → https://nodp2p.eu/en/secret/ The problem: Pasting passwords, backup codes, or sensitive notes into chat apps leaves plaintext logs on third-party servers. The approach: Client-side WebCrypto AES-256-GCM encryption (with optional PBKDF2 passphrase & expiration) where the key stays in the URL # fragment—zero bytes sent to any backend. Zero-Install WebRTC P2P Chat & Transfer → https://nodp2p.eu/app/ The problem: Messaging or sending a file between phone and desktop usually demands your phone number/SIM or a cloud intermediary. The approach: Direct peer-to-peer WebRTC/Kademlia mesh pairing in seconds via QR code with zero registration, zero phone number, and no central message storage (plus full Android app with ML-KEM-768 + Double Ratchet + native Tor routing on Google Play ). Try it right now (zero sign-up required) Strip photo metadata: https://nodp2p.eu/en/exif/ Send encrypted notes: https://nodp2p.eu/en/secret/ Chat / send files P2P: https://nodp2p.eu/app/ Android app on Google Play: https://play.google.com/store/apps/details?id=com.nodp2p.app I’m sticking around in the comments—would love honest technical feedback on UX friction, mobile Safari/GrapheneOS/Firefox behavior, or edge cases you run into!",
+            "url": "https://dev.to/jose_manuelhidalgo_14364/showdev-building-a-zero-server-exif-stripper-e2ee-notes-and-no-sim-p2p-chat-nodp2p-1d8p",
+            "source": "DEV Community",
+            "category": "web",
+            "tags": [
+                "android",
+                "developpement",
+                "programmation",
+                "web"
+            ],
+            "published_at": "2026-12-25T22:13:30+00:00",
+            "collected_at": "2026-12-25T22:21:26.224874+00:00"
+        },
+        {
+            "id": "050bdae3797d8265d11fb38ccb84ab5aeeb96d2efc3b749ce92b9acb892c25e7",
+            "title": "PulsePilot Adaptive — a live breathing pacer driven by the Presage SmartSpectra SDK",
+            "description": "PulsePilot Adaptive — a live breathing pacer driven by the Presage SmartSpectra SDK Live demo: https://youtu.be/1lmTOf-atk8 Repository: https://github.com/vaultvult/pulsepilot-adaptive What it is PulsePilot Adaptive is an Electron desktop app that reads live breathing rate and pulse rate from your webcam through the Presage SmartSpectra Node SDK and drives a closed-loop breathing pacer. The orb's rhythm follows your actual breathing, and its color shifts with pulse/HRV arousal heuristics. It is a wellbeing/interactive experience, not a medical device . It makes no diagnostic or treatment claims. Challenge prompt Best Overall Human-Sensing App — build a working app with the Presage SmartSpectra SDK that responds meaningfully to real-time human signals captured through a camera, in a new context. Prize categories entered Best Accessibility or Wellbeing Use — calm/focus breathing trainer with a consent-first UX and honest data handling Best Game or Interactive Experience — real-time orb + pulse ring + adaptive pacer driven by live signals How it uses the SDK @smartspectra/node-sdk@^3.5.0 runs in the Electron main process The renderer captures frames via getUserMedia (640×480 @ 30fps) → OffscreenCanvas → RGBA buffer → IPC Main process feeds frames via useCustomInput() + sendFrame() with a synthetic gap-free epoch-microsecond clock ( Date.now() * 1000 + frameIndex * 33333 ) The synthetic clock was required because the HP webcam's V4L2 timestamps don't align with the SDK's timestamp-gap detector ( gap ... exceeds 2 s threshold ) requestedMetrics: [...breathingMetrics, ...cardioMetrics] Metrics decoded via decodeMetrics from @smartspectra/node-sdk/messages Metrics and UI Metric Source HUD label Breathing rate m.breathing.rate BREATHING /MIN Pulse rate m.cardio.pulseRate PULSE /MIN HRV RMSSD m.cardio.hrv (60s NN window, confidence ≥50) HRV RMSSD Pacer period (derived) smoothed from breathing rate PACER S/BREATH HRV readiness checklist (top-right): face detected / face + chest in frame / holding still / lighting OK, with a 60s countdown that resets on any validation interruption. At 0s, shows HRV ready if the SDK emits a confident rmssd , otherwise HRV pending — honest state, not a placeholder. A caption under the HUD explains the HRV state to viewers: \"HRV RMSSD: needs 60s still + SDK confidence ≥50\" . Consent & Data Handling Camera consent : explicit consent screen before any camera access. No camera track is requested until the user clicks \"I consent — start session\". No video/vital storage : raw video frames and physiological values are not stored on disk or sent to any server by this app. The app keeps only in-memory session state. Telemetry : SmartSpectra SDK telemetry is on by default ( enableTelemetry: true ). It collects SDK version, platform/OS, device model, session shape (source kind, outcome, number of metrics requested), performance metrics, quality warning counts, and wall-clock timestamp. It does not collect raw video frames or measured physiological values. Authentication and service request correlation can associate requests with your Presage account, so telemetry should not be described as \"anonymous\". Reports currently have no automatic expiration; retention is governed by Presage policy. Disabling telemetry : set enableTelemetry: false in the SDK options in src/main.js . Deletion : this app stores nothing locally. Rotate/delete your Presage API key in the portal if you wish to revoke SDK access. No covert monitoring : camera off until consent; visible red REC indicator. Setup Clone the repo and run npm install Create src/config.js with your Presage API key (gitignored) On Linux: lock the webcam to MJPG 640×480 @ 30fps with ./start-pulsepilot.sh Click I consent — start session Full setup, architecture, and troubleshooting notes are in the README. Demo Mode The consent screen includes Watch simulated session (no camera / key) — replays demo-trace.json through the full HUD + checklist + countdown path, with a yellow SIMULATED — no camera, no SDK banner. This lets reviewers without hardware or a key see the UI respond. Live mode remains the primary path and is what the demo video shows. Honest notes on behavior Breathing rate and pulse rate stream live continuously in the demo video. HRV RMSSD is requested via cardioMetrics and gated by the SDK on a 60s NN window with confidence ≥50; the UI shows HRV pending when the window completes without a confident value. Facial expression ( faceMetrics ) was explored and then removed from requestedMetrics because the SDK emitted expression: [] under indoor webcam lighting and requesting it alongside breathing + cardio starved the breathing model's window. The HUD focuses on the working metrics. What I learned The SDK's native client has a hard-coded 3-second network timeout for auth/metrics calls; DNS and route to cont-api.physiology.presagetech.com matter — it is a different host from the web portal. V4L2 timestamps from UVC webcams can be misaligned with the SDK's gap detector; a synthetic epoch-microsecond clock fixes it. decodeMetrics must be imported from @smartspectra/node-sdk/messages , not /renderer ; a Buffer polyfill is needed for the browser bundle. faceMetrics + breathing + cardio together can starve the breathing model window; requesting fewer models is more reliable. presagechallenge",
+            "url": "https://dev.to/tradarsoy/pulsepilot-adaptive-a-live-breathing-pacer-driven-by-the-presage-smartspectra-sdk-263f",
+            "source": "DEV Community",
+            "category": "linux",
+            "tags": [
+                "developpement",
+                "git",
+                "linux",
+                "programmation",
+                "web"
+            ],
+            "published_at": "2026-12-25T22:13:26+00:00",
+            "collected_at": "2026-12-25T22:21:26.225452+00:00"
+        },
+        {
+            "id": "6a649f9c454961f7343e8b44c4e4df7361475412b720f530c172eff5830bdb63",
+            "title": "The k3s API server that advertised two dead IPs",
+            "description": "How a leftover IP from two network changes ago killed my backups I run a four-node k3s cluster on Raspberry Pis. winterfell is the control-plane node, and its eth0 has a history: at one point it had a manual address, at another a DHCP lease. Both are long gone — the interface is set to autoconnect no and carries nothing. On Christmas evening, every Velero backup started failing. The symptom was suspiciously quiet velero backup get showed five backups in Failed — with zero errors and zero warnings. Not \"one error, one warning\". Zero. The failureReason told the story: dial tcp 10.43.0.1:443: connect: no route to host 10.43.0.1 is the kubernetes Service ClusterIP. Pods talk to the API server through the Service, not through the node IP. The backup logs stopped right after listing the volume strategy — no error, no stack trace — because the pod could not even register its plugins. 67 restarts. So Velero was fine. Something was wrong with the path from a pod to the API server. Three endpoints, one node Here is the whole incident in one command: $ kubectl get endpoints kubernetes -n default -o wide NAME ENDPOINTS AGE kubernetes 192.168.178.210:6443,192.168.178.211:6443,192.168.178.96:6443 178d The nodes are .210 , .212 , .214 , .216 . Only .210 is an API server. .211 and .96 are ghosts of two old configurations of the same interface. kube-proxy DNATs the ClusterIP onto one of those endpoints. With three entries and two of them dead, two out of three internal API calls ended in no route to host . Velero lost that die roll and crash-looped; every other workload calling the API from inside the cluster was losing it too. My local kubectl goes straight to .210:6443 , which was healthy — the break was only on the pod-facing path. \"It works from my laptop\" is the most expensive sentence in operations. Why the obvious fixes did nothing I set node-ip and advertise-address in /etc/rancher/k3s/config.yaml , and I deleted both the Endpoints object and the EndpointSlice. The journal confirmed --advertise-address=192.168.178.210 was live. Twenty seconds later the object was back with the same three addresses. If you delete a reconciled object and it comes back identical, the problem is not discovery — it is state. k3s writes that object from the set of registered API server addresses it has on record, and mine had three. So I looked in the datastore: sudo sqlite3 \"file:/var/lib/rancher/k3s/server/db/state.db?mode=ro\" \\ \"select id, name from kine where deleted=0 and value like '%192.168.178.211%';\" There they were — old apiserver entries, still marked alive. Nodes, ConfigMaps and Leases all looked clean, which is the trap: the running configuration tells you nothing about what is stored. The fix Stopgap — take the Service out of the equation. The Go client reads two environment variables. Overriding them sends Velero straight to the node IP: kubectl -n velero set env deploy/velero \\ KUBERNETES_SERVICE_HOST = 192.168.178.210 \\ KUBERNETES_SERVICE_PORT = 6443 kubectl -n velero rollout restart deploy/velero Restarts went to zero and stayed there. I kept it — it makes a workload immune to a broken Service path to the API server. Repair — remove the stale entries from the store. k3s stopped, state.db copied first, only the affected keys touched as deleted revisions. The next start rebuilt the Endpoints object from the one surviving record: one address, the right one. Two follow-ups: the cluster still held 28 Longhorn CRDs from an uninstalled operator, which cost time — kubectl get backup resolved to backups.longhorn.io and answered \"not found\" while the Velero backup sat right there. And node-ip / advertise-address are now permanent, not a debugging step. What I would want to read four hours earlier A Failed backup with zero errors did not fail during the backup. It failed before the item collector ran. Read failureReason first. kubectl get endpoints kubernetes is a one-line health check for the control plane's own service. One address per API server, nothing more. Deleting a reconciled object only helps when the source of truth is gone too. Otherwise you race a controller and lose. Your local kubectl tests a different network path than your pods. Test from inside. Check what is stored, not what is configured. A database row from two network changes ago can outlive every correct flag. The cluster did tell me three times in a row that its API server was available — and two of those were a memory of an address that has not carried a packet in months.",
+            "url": "https://dev.to/mrtoadie/the-k3s-api-server-that-advertised-two-dead-ips-56oj",
+            "source": "DEV Community",
+            "category": "devops",
+            "tags": [
+                "developpement",
+                "kubernetes",
+                "programmation",
+                "web"
+            ],
+            "published_at": "2026-12-25T22:12:29+00:00",
+            "collected_at": "2026-12-25T22:21:26.225950+00:00"
+        },
+        {
+            "id": "b31280abbd07ad61f403900532c6478df5a88c939fbe00d13ff6707cf65766d1",
+            "title": "From one-off Actor run to a weekly spreadsheet: scheduling Apify runs with n8n and Make",
+            "description": "Disclosure: this draft was written with AI assistance and reviewed before posting. Most tutorials stop at \"run the Actor and look at the dataset\". The part that saves time is the loop around it: run on a schedule, wait for the run to finish, pull the results, drop the rows you don't need, and append what's left to a sheet. This post walks through that loop in n8n and in Make, using a weekly hiring watch as the example: every Monday, check a list of target companies' public job boards and record how many roles are open and what changed since last week. The same pattern works for supplier checks, price monitoring, ad tracking or review digests. Only the Actor input and the columns change. The three API calls behind every integration Whatever tool you use, an Actor run follows the same three steps: # 1. Start the run (returns straight away with a run id and a defaultDatasetId) curl -X POST \"https://api.apify.com/v2/acts/<ACTOR_ID>/runs\" \\ -H \"Authorization: Bearer $APIFY_TOKEN\" \\ -H \"Content-Type: application/json\" \\ -d '{ \"companies\": [\"example.com\", \"example.org\"] }' # 2. Wait for it to finish (waits up to 60 seconds per call; repeat if still RUNNING) curl \"https://api.apify.com/v2/actor-runs/<RUN_ID>?waitForFinish=60\" \\ -H \"Authorization: Bearer $APIFY_TOKEN\" # 3. Read the results curl \"https://api.apify.com/v2/datasets/<DATASET_ID>/items?clean=true\" \\ -H \"Authorization: Bearer $APIFY_TOKEN\" Two details trip people up: Waiting. waitForFinish accepts at most 60 seconds. A run that takes three minutes needs the status check repeated, or a client that polls for you. The n8n Apify node does this polling itself when Wait for finish is on. Tokens. Send the token in the Authorization: Bearer header rather than in the URL, so it doesn't end up in logs or browser history. n8n: six nodes Schedule Trigger : weekly, Monday 07:00. Add a Manual Trigger next to it so you can test without waiting. Apify > Actor > Run : choose the Actor, paste the input as JSON, and leave Wait for finish on. Set Max cost per run if the Actor is pay-per-event, so a mistyped input can't run up a large bill. If : check {{ $json.status }} equals SUCCEEDED . The false branch goes to Stop and Error , so a failed run shows up as a failed execution instead of an empty file. Apify > Dataset > Get items : dataset ID {{ $json.defaultDatasetId }} . The default limit is 50, so raise it if you expect more rows. Code : keep the rows you care about and flatten nested fields into plain columns. Datasets often mix row types, for example one summary row per company plus one row per job, and spreadsheets handle one shape best. // Keep one summary row per company and flatten the list fields. const list = ( v ) => Array . isArray ( v ) ? v . join ( '; ' ) : ( v ?? '' ) ; return $input . all ( ) . map ( i => i . json ) . filter ( r => ! r . rowType || r . rowType === 'company' ) . map ( r => ( { json : { company : r . company ?? '' , openJobs : r . openJobs ?? '' , newSinceLastRun : r . newSinceLastRun ?? '' , closedSinceLastRun : r . closedSinceLastRun ?? '' , summary : list ( r . summary ) , } } ) ) ; Convert to File > CSV . Swap this for a Google Sheets Append row node if you want the rows in a sheet directly. The Apify node is a community node ( @apify/n8n-nodes-apify ). Install it under Settings > Community nodes before importing a workflow that uses it, or n8n will show the node as unrecognised. Make: three modules, and one timeout to plan for Apify > Run an Actor : choose the Actor, paste the input JSON. With Run synchronously set to Yes , Make waits for the run to finish. Make's Apify module documentation lists a limit of about 120 seconds for synchronous runs. Apify > Get Dataset Items : dataset ID {{1.defaultDatasetId}} , format JSON. Add a filter so this only runs when {{1.status}} equals SUCCEEDED . Google Sheets > Add a row : map the fields you want into columns. If the dataset mixes row types, add a filter on the row type field. For Actors that regularly run longer than the synchronous limit, start the run asynchronously ( Run synchronously = No ). Then poll with the HTTP module: GET https://api.apify.com/v2/actor-runs/{{1.id}}?waitForFinish = 60 Authorization : Bearer < your token > Each call waits up to 60 seconds. Chaining two or three of them covers runs of a few minutes, and the dataset ID is in {{<last poll>.data.defaultDatasetId}} . The trade-off is that the token sits in the HTTP module's header field, so use a token with limited scope if you can. Apify's help centre also describes an asynchronous pattern with a webhook that resumes the scenario when the run finishes, which avoids polling altogether. Keeping scheduled runs useful Stable state. Change-tracking Actors remember earlier runs in a named store. Keep that name the same between runs, and use a different name for a different watch list. Expect a baseline on the first run. The first run usually returns everything, because there is nothing to compare against yet. Changes show up from the second run. Cap the cost. Use the Actor's own limits (maximum items per source) and the maximum cost per run option where the integration offers it. Fail loudly. Check the run status before reading the dataset. A failed run can still leave a partial dataset behind. Ready-made versions The importable n8n workflow JSON files and Make blueprint JSON files for this pattern are in the n8n/ and make/ folders. Each one follows the steps above, with the input and columns filled in for one use case. This article was drafted with the help of AI and checked for accuracy before posting.",
+            "url": "https://dev.to/cedarandcomet/from-one-off-actor-run-to-a-weekly-spreadsheet-scheduling-apify-runs-with-n8n-and-make-26dk",
+            "source": "DEV Community",
+            "category": "web",
+            "tags": [
+                "developpement",
+                "programmation",
+                "web"
+            ],
+            "published_at": "2026-12-25T22:12:21+00:00",
+            "collected_at": "2026-12-25T22:21:26.226556+00:00"
+        },
+        {
+            "id": "24b367262fea724e2da4bffdb4b1f3cd9922334cf8c800b77d23ac8a0b35c7d6",
+            "title": "Monitor Portuguese Brand Reputation on Portal da Queixa with n8n and Apify",
+            "description": "Portal da Queixa is Portugal's best-known consumer complaint and brand reputation platform. Each brand page shows an Índice de Satisfação (satisfaction index from 0 to 100), a solution rate, response-time indicators, the total number of complaints, awards such as Marca Recomendada , and the latest complaints with their status. For customer-experience, PR and marketing teams, and for agencies that manage several brands, checking those pages by hand every day doesn't scale, especially when you also want to watch competitors. This guide shows how to collect that data automatically and get alerted about new complaints and low satisfaction scores , using n8n and the Portugal Portal da Queixa Brands & Complaints Scraper on Apify. All files are in vasco1709274/iberiapulse-workflows . What the Actor returns One record per brand, with the latest complaints nested inside. These are real values scraped on 25 December 2026 : Brand Category Satisfaction index Label Solution rate % Avg response time Total complaints Category rank MEO Operadoras de TV, Net e Telefone 76.8 Ótimo 99.7 1 dia 46 782 3 NOS Operadoras de TV, Net e Telefone 81.6 Ótimo 98.9 1 dia 34 672 2 Vodafone Operadoras de TV, Net e Telefone 83.2 Ótimo 99.4 1 dia 22 252 1 CTT Correio Postal 77.0 Ótimo 98.0 1 dia 50 326 1 EDP Comercial Eletricidade e/ou Gás - Grande Mercado Livre 88.8 Ótimo 100.0 1 dia 9 189 1 Worten Tecnologia e Eletrodomésticos - Grande Consumo 77.1 Ótimo 96.5 1 dia 30 179 1 Continente Hipermercados 68.4 Bom 74.8 1 dia 12 503 2 Segurança Social Serviços Sociais e de Previdência 18.9 Insatisfatório 17.1 42 dias 14 987 3 Nowo Operadoras de TV, Net e Telefone 69.2 Bom 87.7 1 dia 5 388 – A few observations from this snapshot: The three big telecom operators are close, but Vodafone leads its category (rank 1, index 83.2), followed by NOS (81.6) and MEO (76.8). Response time separates brands clearly: most brands above show \"1 dia\", while Segurança Social shows \"42 dias\" with a 17.1% solution rate. Some small brands have no index yet ( satisfaction_label: \"Sem dados\" ), so your workflow should handle null values. Each complaint inside recent_complaints has a title , url , date , status and excerpt . Statuses in the sample include Em tratamento , Aguarda resposta and Encerrada . Choosing brands The Actor accepts three ways to pick brands: Input Use it to… brandSlugs Monitor a fixed list, e.g. [\"meo\", \"nos\", \"vodafone\"] . Profile URLs also work. Unknown slugs fall back to the closest match in the brand sitemap ( edp-comercial resolves to edp ). searchQuery Find brands by keyword such as \"banco\" or \"seguros\" , matched against the public brand sitemap (23,000+ brands). categoryUrl Take brands from a category page, the monthly ranking ( https://portaldaqueixa.com/ranking ) or https://portaldaqueixa.com/brands . Other options: includeComplaints (default true ), maxComplaintsPerBrand (default 10) and maxBrands (default 25). Step 1: Run it once curl -X POST \"https://api.apify.com/v2/acts/improving_rutabaga_fds~portal-da-queixa-scraper/run-sync-get-dataset-items?timeout=300\" \\ -H \"Authorization: Bearer $APIFY_TOKEN\" \\ -H \"Content-Type: application/json\" \\ -d '{ \"brandSlugs\": [\"meo\", \"nos\", \"vodafone\", \"ctt\", \"edp\", \"worten\"], \"includeComplaints\": true, \"maxComplaintsPerBrand\": 20 }' Pricing is pay-per-event: $0.005 per run start and $0.004 per brand, including that brand's latest complaints. Step 2: Import the monitoring workflow Import workflows/n8n-portugal-portal-da-queixa-monitor.json into n8n. Daily 08:00 Lisbon — schedule trigger ( Europe/Lisbon ). Run Portal da Queixa Scraper (Apify) — HTTP Request to https://api.apify.com/v2/acts/improving_rutabaga_fds~portal-da-queixa-scraper/run-sync-get-dataset-items . Detect New Complaints & Low Satisfaction — Code node described below. Send Alert to Slack / Email / Sheets Webhook — sends each alert. Replace Bearer YOUR_APIFY_TOKEN with your token (ideally via an n8n Header Auth credential), set brandSlugs to your brand and competitors, and put your Slack or alert webhook URL in the last node. Step 3: How new complaints are detected The Code node keeps state between runs with n8n's workflow static data : For each brand it stores the complaint URLs it has already seen. On later runs, any complaint URL that was not seen before becomes an alert with alert_type: \"new_complaint\" , including the title, URL, date and status. The first run for each brand is treated as a baseline, so you don't get alerts for complaints that already existed. If satisfaction_index is below LOW_SATISFACTION_THRESHOLD (default 60 ), it emits alert_type: \"low_satisfaction\" with the current and previous index, the label, solution rate and average response time. Example alert items (the new-complaint item uses a placeholder title for illustration; the low-satisfaction item uses real sample values): [ { \"alert_type\" : \"new_complaint\" , \"brand_name\" : \"MEO\" , \"brand_slug\" : \"meo\" , \"satisfaction_index\" : 76.8 , \"complaint_title\" : \"…\" , \"complaint_url\" : \"https://portaldaqueixa.com/brands/meo/complaints/…\" , \"complaint_date\" : \"2026-12-26\" , \"complaint_status\" : \"Aguarda resposta\" } , { \"alert_type\" : \"low_satisfaction\" , \"brand_name\" : \"Segurança Social\" , \"satisfaction_index\" : 18.9 , \"previous_satisfaction_index\" : 18.9 , \"satisfaction_label\" : \"Insatisfatório\" , \"solution_rate_pct\" : 17.1 , \"average_response_time\" : \"42 dias\" , \"total_complaints\" : 14987 } ] n8n only saves workflow static data for production executions of an active workflow. Manual test runs won't remember what was seen before. Step 4: Route the alerts Slack : a Slack incoming webhook works directly with the last node. Format messages with {{ $json.brand_name }} and {{ $json.complaint_title }} . Email : replace the last node with Send Email or a Gmail node for a daily digest. Google Sheets : append every alert to a sheet to build a history of complaints and scores over time. Dashboards : store satisfaction_index , solution_rate_pct and average_response_days per day to chart trends for your brand versus competitors. Python alternative examples/portal_da_queixa_quickstart.py fetches brands, writes CSV and JSON, prints a comparison table and flags brands below a threshold: export APIFY_TOKEN = \"your-token\" pip install requests python examples/portal_da_queixa_quickstart.py --brands meo nos vodafone python examples/portal_da_queixa_quickstart.py --search banco --max-brands 20 Use cases Brand monitoring : daily alerts for new complaints about your own brand. Competitor benchmarking : compare satisfaction index, solution rate and category rank within a category. Agency reporting : weekly reputation snapshots for several clients. Lead generation : find brands in a category or by keyword, with their legal company name and reputation scores. Responsible use Complaint texts are written by consumers and can contain personal details. Collect only what you need, don't republish complaint content, and follow GDPR and Portal da Queixa's terms. Wrap-up A daily n8n run is enough to keep an eye on satisfaction scores and new complaints across the Portuguese brands you care about. The workflow, Python script and real sample output are in github.com/vasco1709274/iberiapulse-workflows , and the Actor is on the Apify Store . Disclosure: I built the Apify Actor used in this tutorial.",
+            "url": "https://dev.to/vasco1709274/monitor-portuguese-brand-reputation-on-portal-da-queixa-with-n8n-and-apify-7l5",
+            "source": "DEV Community",
+            "category": "developpement",
+            "tags": [
+                "developpement",
+                "git",
+                "programmation",
+                "python",
+                "rgpd",
+                "web"
+            ],
+            "published_at": "2026-12-25T22:12:08+00:00",
+            "collected_at": "2026-12-25T22:21:26.227433+00:00"
+        },
+        {
+            "id": "dfcd88efb9f75e2ba3fe81b86f2abe0b51b2ee95ae6f0bb48d298258fac94968",
+            "title": "Get Newly Incorporated Spanish Companies from BORME into Google Sheets Every Morning (n8n + Apify)",
+            "description": "Every business day, Spain's official Mercantile Registry bulletin, the Boletín Oficial del Registro Mercantil (BORME) , publishes the companies that were just incorporated, together with their directors, share capital, registered address and corporate purpose ( objeto social ). For B2B sales teams, accountants, insurers, banks, telecoms and web agencies, that list is a steady stream of businesses that are about to buy services. The problem is the format: the bulletin is split into provincial sections and was designed to be read, not imported into a CRM. In this guide I'll show how to turn the daily BORME into a clean lead list that lands in Google Sheets, Slack, HubSpot or Clay automatically, using n8n and the Spain BORME Daily New Companies & Directors Scraper on Apify. The workflow files are in the public repo vasco1709274/iberiapulse-workflows . What the data looks like The Actor reads the official BOE open-data endpoints for BORME and returns one structured record per company act. These are real rows from the BORME of 24 December 2026 (director names left out here; they are included in the output): Province Municipality Company Form Capital (EUR) Corporate purpose (truncated) ALICANTE/ALACANT ALICANTE DEEP LEMON SL SL 3 000 Actividades de consultoría informática y gestión de instalaciones informáticas. ALICANTE/ALACANT ELDA ORBEZO DELICADO SL SL 360 000 La promoción inmobiliaria, así como la gestión, administración… ALICANTE/ALACANT DENIA MAPE CRECE SL SL 150 000 La adquisición, suscripción, tenencia, administración, gestión y transmisión… MADRID MADRID ALPATA TURISMO INVERSION SA SA 100 000 Desarrollo de actividades hoteleras, turísticas y de restauración… MADRID MADRID MIDALCO INVERSION SL SL 656 000 Actividades de carácter inmobiliario… MADRID ALCORCON ALVPRAT CAPITAL SL SL 63 000 Actividades de sociedades holding… A full record looks like this: { \"date\" : \"2026-12-24\" , \"borme_number\" : \"245\" , \"borme_id\" : \"BORME-A-2026-245-03\" , \"province\" : \"ALICANTE/ALACANT\" , \"company_name\" : \"DEEP LEMON SL\" , \"legal_form\" : \"SL\" , \"act_types\" : [ \"Constitución\" , \"Nombramientos\" ] , \"is_new_company\" : true , \"commencement_date\" : \"2026-11-24\" , \"address\" : \"C/ GOLETA 25 (ALICANTE)\" , \"municipality\" : \"ALICANTE\" , \"share_capital_eur\" : 3000.0 , \"share_capital_raw\" : \"3.000,00 Euros\" , \"directors\" : [ { \"role\" : \"Adm. Solid\" , \"name\" : \"…\" , \"action\" : \"Nombramientos\" } ] , \"source_pdf_url\" : \"https://www.boe.es/borme/dias/2026/12/24/pdfs/BORME-A-2026-245-03.pdf\" } Useful details for prospecting: share_capital_eur is already a number, converted from Spanish formatting such as 3.000,00 Euros . directors is a list of { role, name, action } objects, so you can address the right person. corporate_purpose lets you segment by sector (construction, hospitality, IT consulting, real estate…). source_pdf_url links back to the official bulletin for verification. Step 1: Get an Apify token Create a free account on Apify , open the Actor page and copy your API token from Settings → API & Integrations . The Actor uses pay-per-event pricing: $0.005 per run start and $0.002 per company record, so you can cap test runs with maxItems . Step 2: Try the Actor once curl -X POST \"https://api.apify.com/v2/acts/improving_rutabaga_fds~borme-spain-companies-scraper/run-sync-get-dataset-items?timeout=300\" \\ -H \"Authorization: Bearer $APIFY_TOKEN\" \\ -H \"Content-Type: application/json\" \\ -d '{ \"dateFrom\": \"2026-12-24\", \"dateTo\": \"2026-12-24\", \"provinces\": [\"Madrid\", \"Alicante\"], \"actTypes\": [\"Constitución\"], \"onlyNewCompanies\": true, \"maxItems\": 200, \"includeRawText\": false }' Input options worth knowing: Field What it does latestAvailable Default true . If no date is given, uses the latest published bulletin and skips weekends and Spanish public holidays. dateFrom / dateTo Inclusive date range, YYYY-MM-DD . provinces Province filter, accent-insensitive ( Málaga , Malaga ). Empty means all provinces. actTypes Defaults to [\"Constitución\"] . You can also ask for Ampliación de capital , Nombramientos , Ceses/Dimisiones , Disolución , or [\"ALL\"] . onlyNewCompanies Keeps only records flagged is_new_company . maxItems Caps the number of records (and cost). Step 3: Import the n8n workflow Download workflows/n8n-spain-borme-daily-leads.json and import it in n8n ( Workflows → Import from File ). The workflow has five nodes: Mon–Fri 09:00 Madrid — a schedule trigger in the Europe/Madrid timezone. Run Spain BORME Scraper (Apify) — an HTTP Request node that calls https://api.apify.com/v2/acts/improving_rutabaga_fds~borme-spain-companies-scraper/run-sync-get-dataset-items . This endpoint runs the Actor and returns the dataset items in the same response, so no polling is needed. The default body asks for Madrid, Barcelona, Valencia, Alicante and Málaga. Filter New Companies (>= 3000 EUR) — keeps is_new_company == true and share_capital_eur >= 3000 . Raise the threshold if you only want better-capitalised companies. Format B2B Lead Row — a Code node that flattens the record into one row: return items . map ( ( { json } ) => { const directors = Array . isArray ( json . directors ) ? json . directors . map ( ( d ) => `${d.name} (${d.role})` ) . join ( '; ' ) : '' ; return { json : { date : json . date , province : json . province , municipality : json . municipality || '' , company_name : json . company_name , legal_form : json . legal_form || '' , share_capital_eur : json . share_capital_eur , commencement_date : json . commencement_date || '' , directors , address : json . address || '' , corporate_purpose : ( json . corporate_purpose || '' ) . slice ( 0 , 300 ) , source_pdf_url : json . source_pdf_url , } , } ; } ) ; Send to Sheets / CRM / Slack Webhook — posts each row to a destination URL. Before activating it, make two edits: In the Apify node, replace Bearer YOUR_APIFY_TOKEN with your token. The cleanest way is an n8n Header Auth credential with name Authorization and value Bearer <token> . In the last node, put your destination URL. Step 4: Choose where the leads go Google Sheets : replace the last node with Google Sheets → Append Row and map the columns. Your sales team gets a fresh tab every morning. Slack : use a Slack incoming webhook or the Slack node, with a message such as {{ $json.company_name }} — {{ $json.municipality }} — {{ $json.share_capital_eur }} EUR . HubSpot : add the HubSpot → Company → Create node and map company_name and municipality ; store the corporate purpose in a custom property. Clay : create a table with a Webhook source, paste the webhook URL into the last node, and enrich the companies with Clay afterwards. Step 5: Python alternative If you prefer a script or a cron job, examples/borme_quickstart.py calls the same endpoint and writes a CSV: export APIFY_TOKEN = \"your-token\" pip install requests python examples/borme_quickstart.py --date 2026-12-24 --provinces Madrid Alicante --min-capital 50000 The token is read from the APIFY_TOKEN environment variable; nothing is hardcoded. Ideas for segmenting the daily list By capital : companies with share_capital_eur >= 50000 are often holding companies, real-estate vehicles or funded ventures. On 24 December 2026, for example, MIDALCO INVERSION SL was incorporated in Madrid with 656 000 EUR of capital. By sector : keyword filters on corporate_purpose ( construcción , hostelería , informática , inmobiliaria ). By location : province and municipality for territory-based sales teams. Beyond incorporations : set actTypes to [\"Ampliación de capital\"] or [\"Nombramientos\"] to follow funding events and management changes. A note on personal data Director names in BORME are published in an official bulletin, but they are still personal data. If you use them for outreach, make sure your processing has a lawful basis under GDPR and respect opt-out requests. Wrap-up With one scheduled n8n workflow you can go from \"the bulletin was published\" to \"the new companies are in our sheet\" without manual downloads or PDF parsing. Grab the workflow from github.com/vasco1709274/iberiapulse-workflows and try the Actor on the Apify Store . Disclosure: I built the Apify Actor used in this tutorial.",
+            "url": "https://dev.to/vasco1709274/get-newly-incorporated-spanish-companies-from-borme-into-google-sheets-every-morning-n8n-apify-3oo4",
+            "source": "DEV Community",
+            "category": "developpement",
+            "tags": [
+                "developpement",
+                "git",
+                "programmation",
+                "python",
+                "rgpd",
+                "web"
+            ],
+            "published_at": "2026-12-25T22:11:46+00:00",
+            "collected_at": "2026-12-25T22:21:26.228419+00:00"
+        },
+        {
+            "id": "9dafb1f8e88c5b2790df19c377304004501a733118045ed504a51580158b9424",
+            "title": "Benchmark the Decision, Not Just the Model: OpenVINO Latency vs Throughput",
+            "description": "Four cameras send ten frames a second to an Intel CPU. The service completes forty inferences a second. One camera still shows a forklift half a second after it has left the loading bay. Switching OpenVINO to the throughput hint might improve the number on the dashboard while leaving the operator with the same problem. Illustrative queue snapshot at 10 FPS per camera. Actual wait depends on how quickly the queue drains. Count frames that arrive in time Suppose the display needs an overlay within 250 ms of capture. Six frames on a 10 FPS stream represent about 600 ms of arrivals. To measure actual delay, carry a camera ID, frame sequence and capture timestamp through the callback. Record when inference starts, when it completes and when the display accepts the result. Use a common monotonic clock for local intervals. With unsynchronized cameras, use host receipt as the starting point and label the missing transport time. Establish a runtime baseline Use the same OpenVINO IR, precision, input shape and CPU allocation for both runs. With benchmark_app installed, run each hint explicitly. Keep the reported streams and request count beside the throughput result. benchmark_app -m detector.xml -d CPU -hint latency -t 60 benchmark_app -m detector.xml -d CPU -hint throughput -t 60 The hint influences how the device schedules work. A throughput configuration can use more parallel requests and memory. A loop that calls synchronous inference on one frame at a time may never supply that parallelism. Use the same asynchronous submission path as production for the next comparison. Replay the gaps between frames Record a minute of arrival times, including a burst when a camera reconnects. Replay arrivals on schedule even when the previous request is still running. Waiting for each completion before sending the next frame quietly reduces load whenever the service slows down. For each hint, compare a shared FIFO with one pending slot per camera. In the second version, replace an older waiting frame with the newest arrival and take turns across cameras. Leave in-flight requests alone. When callbacks finish out of sequence, discard any result older than the last frame already displayed for that camera. age_ms = (display_ns - capture_ns) / 1_000_000 queue_ms = (start_ns - arrival_ns) / 1_000_000 on_time_fraction = displayed_within_budget / frames_received A fast percentile can hide dropped work If a camera sends 600 frames and you display 420 on time, 30 late and drop 150, its on-time fraction is 70%. Keep a separate count for replacements, late results and frames still pending at the cutoff. Drain the replay before closing the totals. I’d choose the configuration with the best worst-camera on-time fraction within the memory budget. For an inspection line where every item needs a decision, replacing frames could erase the only view of a defect. Keep the complete queue there and use the same replay to find the input rate the line can sustain. Sources OpenVINO performance hints OpenVINO benchmark tool Originally published at imshubh.com on November 18, 2026.",
+            "url": "https://dev.to/imshubh/benchmark-the-decision-not-just-the-model-openvino-latency-vs-throughput-290b",
+            "source": "DEV Community",
+            "category": "hardware",
+            "tags": [
+                "developpement",
+                "intel",
+                "programmation",
+                "web"
+            ],
+            "published_at": "2026-12-25T22:11:42+00:00",
+            "collected_at": "2026-12-25T22:21:26.228733+00:00"
+        },
+        {
+            "id": "8d8d564b3b6fbd29beedfd6accb81842054afe31245700d87d59b4aa45c6b5e6",
+            "title": "क्या CSS फ़ाइल से किसी वेबसाइट के असली font size पता किए जा सकते हैं?",
+            "description": "अगर आप चाहते हैं कि आपका पेज किसी दूसरी साइट के type scale को फ़ॉलो करे, तो सबसे सीधा तरीका लगता है उसकी stylesheets डाउनलोड करना और font-size के लिए grep करना। यह तेज़ है, इसमें browser की ज़रूरत नहीं पड़ती, और ज़्यादातर scrapers और कई AI coding tools भी \"इसे X जैसा बना दो\" कहने पर यही करते हैं। सवाल यह है कि जो नतीजा मिलता है, उसमें से कितना सच में एक size है। यह जानने के लिए सिर्फ़ standard library वाली एक छोटी Python script ने दस जानी-मानी साइटों का HTML लिया, हर <link rel=\"stylesheet\"> को फ़ॉलो किया, inline <style> blocks जोड़े, और हर font-size value को इस हिसाब से छांटा कि उसे pixels में बदलने के लिए क्या-क्या जानना पड़ेगा। Script import re , urllib . request , urllib . parse , gzip from html . parser import HTMLParser from collections import Counter UA = \"Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0 Safari/537.36\" def get ( url ) : req = urllib . request . Request ( url , headers = { \"User-Agent\" : UA , \"Accept-Encoding\" : \"gzip\" } ) with urllib . request . urlopen ( req , timeout = 20 ) as r : data = r . read ( ) if r . headers . get ( \"Content-Encoding\" ) == \"gzip\" : data = gzip . decompress ( data ) return data . decode ( \"utf-8\" , \"replace\" ) class Links ( HTMLParser ) : def __init__ ( self ) : super ( ) . __init__ ( ) ; self . css = [ ] ; self . inline = [ ] ; self . _in = False def handle_starttag ( self , tag , a ) : a = dict ( a ) if tag == \"link\" and \"stylesheet\" in ( a . get ( \"rel\" ) or \"\" ) and a . get ( \"href\" ) : self . css . append ( a [ \"href\" ] ) if tag == \"style\" : self . _in = True def handle_endtag ( self , tag ) : if tag == \"style\" : self . _in = False def handle_data ( self , d ) : if self . _in : self . inline . append ( d ) def classify ( v ) : v = v . strip ( ) . lower ( ) . replace ( \"!important\" , \"\" ) . strip ( ) if \"var(\" in v : return \"var()\" if v . startswith ( ( \"clamp(\" , \"min(\" , \"max(\" ) ) : return \"clamp/min/max\" if v . startswith ( \"calc(\" ) : return \"calc()\" for unit in ( \"px\" , \"rem\" , \"em\" , \"%\" , \"pt\" ) : if re . fullmatch ( r \"-?[\\d.]+\" + re . escape ( unit ) , v ) : return unit if re . fullmatch ( r \"-?[\\d.]+(vw|vh|vmin|vmax|cqw|cqi)\" , v ) : return \"viewport\" return \"keyword/other\" def measure ( url ) : p = Links ( ) ; p . feed ( get ( url ) ) sheets = [ \"\\n\" . join ( p . inline ) ] + [ get ( urllib . parse . urljoin ( url , h ) ) for h in p . css [ : 25 ] ] css = re . sub ( r \"/\\*.*?\\*/\" , \"\" , \"\\n\" . join ( sheets ) , flags = re . S ) sizes = re . findall ( r \"(?<![-\\w])font-size\\s*:\\s*([^;}]+)\" , css ) tokens = Counter ( re . findall ( r \"(--[\\w-]*(?:font-size|text|fs|size|type|heading|h[1-6])[\\w-]*)\\s*:\" , css ) ) return Counter ( classify ( s ) for s in sizes ) , tokens पूरा version (error handling और JSON output के साथ) करीब 75 lines का है। Token वाला regex एक heuristic है: यह उन custom properties को पकड़ता है जिनके नाम type tokens जैसे दिखते हैं ( --font-size-… , --text-… , --h1-… ), और गिनता है कि हर एक कितनी बार declare हुई है। क्या निकला साइट font-size declarations सीधे px var() rem Type tokens (दोबारा define) @media rules apple.com 157 130 2 0 31 (19) 496 stripe.com 522 305 56 152 195 (173) 533 github.com 909 58 743 21 323 (214) 2,196 gov.uk 503 34 6 260 21 (3) 952 bbc.com 77 77 0 0 0 (0) 328 developer.mozilla.org 30 0 21 6 18 (9) 26 tailwindcss.com 107 8 76 18 42 (10) 509 wikipedia.org 47 0 0 39 76 (4) 26 vercel.com 444 311 70 21 82 (22) 385 notion.com 272 149 92 1 400 (276) 1,806 दसों साइटों को मिलाकर 3,068 font-size declarations थीं। इनमें से 1,072 (35%) सीधे pixel values थीं। लगभग उतनी ही, 1,066 (35%), var() references थीं, 518 (17%) rem थीं, 191 (6%) pt थीं, और बाकी em , % , keywords, calc() , viewport units और clamp() थीं। ये वे stylesheets हैं जो JavaScript न चलाने वाली script को मिलती हैं, इसलिए runtime पर inject होने वाली CSS इनमें नहीं है, और साइटें बदलने के साथ ये आंकड़े भी बदलेंगे। तीन बातें साफ़ दिखती हैं। Variable कोई value नहीं है var(--text-lg) सिर्फ़ एक नाम है। इसे resolve करने के लिए आपको ढूंढना होगा कि --text-lg कहाँ define है, और इनमें से ज़्यादातर साइटों पर यह एक से ज़्यादा बार define है। Typography जैसी दिखने वाली 1,188 custom properties में से 730 (61%) की एक से ज़्यादा declarations थीं: Stripe में 195 में से 173, Notion में 400 में से 276, GitHub में 323 में से 214। ये अतिरिक्त declarations media queries, theme selectors और component scopes के अंदर होती हैं। कौन-सी लागू होगी, यह viewport की width, theme और tree में element की जगह पर निर्भर करता है। Regex के पास इनमें से कुछ भी नहीं होता। Pixel values भी शर्तों पर टिकी हैं apple.com और bbc.com आसान लगते हैं, क्योंकि उनके 83% और 100% sizes px में हैं। लेकिन apple.com की CSS में 496 @media rules हैं और bbc.com की में 328। एक headline एक block में 32px और दूसरे में 48px हो सकती है, और अलग-अलग values की list (apple.com पर 26, bbc.com पर 8) scale तो बता देती है, पर यह नहीं बताती कि किस width पर किस element का कौन-सा size है। rem में यही समस्या एक level ऊपर है: यह 16 px तभी है जब किसी ने root size न बदला हो। clamp() का कोई एक जवाब नहीं होता Fluid sizes पर static तरीके से पढ़ना पूरी तरह फ़ेल हो जाता है। Notion की एक heading clamp(2.625rem, 11.25vw - 25.5px, 6rem) है। Browser हर viewport width के लिए यह हिसाब करता है, और Python की कुछ lines भी कर सकती हैं: import re def to_px ( expr , vw , root = 16 ) : def unit ( m ) : n , u = float ( m . group ( 1 ) ) , m . group ( 2 ) return str ( { \"px\" : n , \"rem\" : n * root , \"vw\" : n * vw / 100 } [ u ] ) expr = re . sub ( r \"(-?[\\d.]+)(px|rem|vw)\" , unit , expr ) . replace ( \"clamp(\" , \"_clamp(\" ) return eval ( expr , { \"__builtins__\" : { } } , { \"_clamp\" : lambda lo , v , hi : max ( lo , min ( v , hi ) ) , \"min\" : min , \"max\" : max } ) for w in ( 390 , 768 , 1024 , 1440 ) : print ( w , round ( to_px ( \"clamp(2.625rem,11.25vw - 25.5px,6rem)\" , w ) , 1 ) ) 390 42.0 768 60.9 1024 89.7 1440 96.0 एक ही declaration, फ़ोन पर 42 px और laptop पर 96 px। Vercel clamp(12px, 6cqw, 48px) के साथ एक कदम और आगे जाता है: cqw सबसे नज़दीकी container की width का प्रतिशत है, यानी size जानने के लिए आपको layout भी चाहिए। इसके बजाय browser से पूछें भरोसेमंद जवाब layout के बाद वाले पेज से मिलता है, उस width पर जो आप चुनें। Browser में इसका मतलब है getComputedStyle() के साथ getBoundingClientRect() : const h = document . querySelector ( \"h1\" ) ; const cs = getComputedStyle ( h ) ; ( { size : cs . fontSize , lineHeight : cs . lineHeight , family : cs . fontFamily , width : Math . round ( h . getBoundingClientRect ( ) . width ) } ) ; तब तक हर var() , rem , media query और clamp() resolve हो चुका होता है। फिर भी इसे एक से ज़्यादा viewport widths पर पढ़ना होगा, क्योंकि जैसा ऊपर दिखा, 390 px और 1440 px पर जवाब में दोगुने से भी ज़्यादा फ़र्क हो सकता है। पेज की JavaScript से document.styleSheets पढ़ना भी कोई shortcut नहीं है: किसी दूसरे origin की stylesheet .cssRules पर error throw करती है। osFoundry desktop app का website builder यही रास्ता अपनाता है जब आप उसे कोई reference साइट बताते हैं। इसका chat उस साइट को app के built-in browser में खोलता है और browser_page_styles नाम का tool call करता है। App के page bridge ( osf-page-bridge.js , styles method) में यह tool किसी target से शुरू करके element tree पर चलता है, default रूप से दो levels गहराई तक और ज़्यादा से ज़्यादा 40 elements, और हर element के लिए 55 CSS properties की computed value और उसका rectangle लौटाता है। Tooltip जैसे inspector के उलट, यह none और normal जैसी values भी रखता है, क्योंकि border: none एक design decision है जो वरना rebuild में खो जाता। Builder के instructions कहते हैं कि values का अंदाज़ा लगाने के बजाय उन्हें पढ़ा जाए, और reference से सिर्फ़ structure लिया जाए (layout, sections का क्रम, spacing, type scale), कभी उसका text, images या logos नहीं। Generate की गई साइट पर वही हिसाब App के एक walkthrough में example के तौर पर इस्तेमाल हुई एक bakery साइट दिखाती है कि एक संख्या काफ़ी क्यों नहीं है। Headline बड़ी करने को कहने पर chat ने hero को clamp(2.4rem, 5.2vw, 4.4rem) से clamp(3.4rem, 8.5vw, 7.4rem) कर दिया और बताया कि यह \"desktop पर करीब 70% बड़ी\" है। दोनों को to_px से चलाने पर: Viewport पहले बाद में बदलाव 390 px 38.4 px 54.4 px +42% 820 px 42.6 px 69.7 px +63% 1440 px 70.4 px 118.4 px +68% \"करीब 70%\" 1440 px की स्क्रीन पर सही बैठता है, और फ़ोन पर वही edit +42% है। उस example के sizes walkthrough के लिए लिखे गए थे, इसलिए इन्हें हिसाब का एक example मानें, app के measurements नहीं। अगर आपके पास सिर्फ़ CSS है Stylesheet को grep करना कुछ चीज़ों के लिए अब भी काम का है: font families का set, साइट में इस्तेमाल होने वाले sizes की मोटी list, और यह कि साइट tokens इस्तेमाल करती है या नहीं। \"Headline कितनी बड़ी है\" के जवाब के दो हिस्से हैं जो अकेली stylesheet नहीं दे सकती: element और viewport width। पेज load करें, अपनी ज़रूरत की widths चुनें (390, 768 और 1440 px ज़्यादातर layouts कवर कर लेते हैं), और वहीं computed values पढ़ें।",
+            "url": "https://dev.to/bestaitools-hi/kyaa-css-phaail-se-kisii-vebsaaitt-ke-aslii-font-size-ptaa-kie-jaa-skte-hain-4o9a",
+            "source": "DEV Community",
+            "category": "intelligence_artificielle",
+            "tags": [
+                "developpement",
+                "git",
+                "intel",
+                "java",
+                "javascript",
+                "llm",
+                "macos",
+                "programmation",
+                "python",
+                "web"
+            ],
+            "published_at": "2026-12-25T22:11:39+00:00",
+            "collected_at": "2026-12-25T22:21:26.229564+00:00"
+        },
+        {
+            "id": "7ea4e871c1dc1b413576bae24440f38ddec6098c6d0b8667f789344eb7a97a3a",
+            "title": "Show HN: Zr – Ruby compiler written in Ruby",
+            "description": "Comments",
+            "url": "https://github.com/ryanseys/zr",
+            "source": "Hacker News",
+            "category": "developpement",
+            "tags": [
+                "open-source",
+                "programmation",
+                "startup"
+            ],
+            "published_at": "2026-12-25T21:17:37+00:00",
+            "collected_at": "2026-12-25T22:21:25.920995+00:00"
+        },
+        {
+            "id": "587793a830dfcc148c25b33b37f72142e04dc7a9bd1f07b5c940631631233983",
+            "title": "/visualize (open-source skill to visualize anything)",
+            "description": "Comments",
+            "url": "https://aaryan1524.github.io/Visualize/",
+            "source": "Hacker News",
+            "category": "developpement",
+            "tags": [
+                "open-source",
+                "programmation",
+                "startup"
+            ],
+            "published_at": "2026-12-25T21:11:10+00:00",
+            "collected_at": "2026-12-25T22:21:25.920492+00:00"
+        },
+        {
+            "id": "4a0b7599a687d39cd48f7a04173ca2d91b4179983e5d85e85530ac3e230274a8",
+            "title": "Coinbase Confirms Christmas Day Exploit After $84.6M Drain",
+            "description": "Coinbase hit by Christmas Day exploit amid $80M+ withdrawal reports; customer funds remain safe.",
+            "url": "https://news.bitcoin.com/security/coinbase-confirms-christmas-day-exploit-after-84-6m-drain/",
+            "source": "Bitcoin.com News",
+            "category": "cybersecurite",
+            "tags": [
+                "bitcoin",
+                "blockchain",
+                "crypto"
+            ],
+            "published_at": "2026-12-25T21:00:00+00:00",
+            "collected_at": "2026-12-25T22:21:40.075084+00:00"
+        },
+        {
+            "id": "55bc776a91ca125a7c0e0b8d2f98557c4b5a4e0aa25784b54bb9e028d9762f76",
+            "title": "Recreation of the EIM-1 wedding alignment incident",
+            "description": "Comments",
+            "url": "https://heartofthelake.art/",
+            "source": "Hacker News",
+            "category": "developpement",
+            "tags": [
+                "open-source",
+                "programmation",
+                "startup"
+            ],
+            "published_at": "2026-12-25T20:44:57+00:00",
+            "collected_at": "2026-12-25T22:21:25.920619+00:00"
+        },
+        {
+            "id": "30c9e9989bca1a5dd2122c74b72b83efc4ec55ea977cedcc0fd5f5a0019aa37c",
+            "title": "Daedlock/hyperbox: Hyper fast email client. Linux, macOS and Windows",
+            "description": "Comments",
+            "url": "https://github.com/daedlock/hyperbox",
+            "source": "Hacker News",
+            "category": "linux",
+            "tags": [
+                "linux",
+                "macos",
+                "open-source",
+                "programmation",
+                "startup",
+                "windows"
+            ],
+            "published_at": "2026-12-25T20:26:59+00:00",
+            "collected_at": "2026-12-25T22:21:25.920292+00:00"
+        },
+        {
+            "id": "e6a8a0b4e6ef860ab5a51b4e39536cda2d5c755fc2380ac25cc48cbe5fb6201b",
+            "title": "I Built a Ruby Compiler",
+            "description": "Comments",
+            "url": "https://mpov.timmorgan.org/i-built-a-ruby-compiler-part-2/",
+            "source": "Hacker News",
+            "category": "developpement",
+            "tags": [
+                "open-source",
+                "programmation",
+                "startup"
+            ],
+            "published_at": "2026-12-25T20:05:39+00:00",
+            "collected_at": "2026-12-25T22:21:25.920233+00:00"
+        },
+        {
+            "id": "d9d12853c3c150aaf587d2e401faea05e5f302ed35bb0974a19579a789de4729",
+            "title": "Hy4.1 Flash",
+            "description": "Comments",
+            "url": "https://github.com/Tencent-Hunyuan/Hy4.1-flash",
+            "source": "Hacker News",
+            "category": "developpement",
+            "tags": [
+                "open-source",
+                "programmation",
+                "startup"
+            ],
+            "published_at": "2026-12-25T19:50:33+00:00",
+            "collected_at": "2026-12-25T22:21:25.920592+00:00"
+        },
+        {
+            "id": "0633cc0096e4c15b7052f96c21e4c7f70dd0afeb5e8d7b03b1fc99811d9d4dea",
+            "title": "Jev 1.16",
+            "description": "Comments",
+            "url": "https://typesafe.ai/blog/jev-1-16",
+            "source": "Hacker News",
+            "category": "developpement",
+            "tags": [
+                "open-source",
+                "programmation",
+                "startup"
+            ],
+            "published_at": "2026-12-25T19:15:02+00:00",
+            "collected_at": "2026-12-25T22:21:25.920804+00:00"
+        },
+        {
+            "id": "4cfd16cb36b2fe94c6c0e56047e21507aa4985a154914416e00d2fe433055820",
+            "title": "News Story of the Year 2026: Quantum ‘War Mode’ and Record $6.3B Heist",
+            "description": "Crypto's biggest stories of 2026 delivered a courtroom brawl, a failed Senate vote, a massive hack, a stock-token boom, and a quantum scare. Counted down from fifth to first, here is how each one unfolded.",
+            "url": "https://news.bitcoin.com/featured/news-story-of-the-year-2026-quantum-war-mode-record-6-3b-heist/",
+            "source": "Bitcoin.com News",
+            "category": "blockchain_web3",
+            "tags": [
+                "bitcoin",
+                "blockchain",
+                "crypto"
+            ],
+            "published_at": "2026-12-25T19:00:00+00:00",
+            "collected_at": "2026-12-25T22:21:40.075165+00:00"
+        },
+        {
+            "id": "93ea11e9de5e15406cac9a705bf01e8d1f53d8e66a7d31c3808192c64ee02de1",
+            "title": "Why does England have green belts?",
+            "description": "Comments",
+            "url": "https://worksinprogress.co/issue/why-does-england-have-green-belts/",
+            "source": "Hacker News",
+            "category": "developpement",
+            "tags": [
+                "open-source",
+                "programmation",
+                "startup"
+            ],
+            "published_at": "2026-12-25T18:49:05+00:00",
+            "collected_at": "2026-12-25T22:21:25.920670+00:00"
+        },
+        {
+            "id": "1dc9561e31705e0b4748bbe32001ceb3246117eca92db0a92b256a8c18c5f61b",
+            "title": "Astronauts conduct Christmas Eve spacewalk to repair ISS",
+            "description": "Comments",
+            "url": "https://www.washingtonpost.com/world/2026/12/24/astronauts-conduct-christmas-eve-spacewalk-repair-iss/",
+            "source": "Hacker News",
+            "category": "developpement",
+            "tags": [
+                "open-source",
+                "programmation",
+                "startup"
+            ],
+            "published_at": "2026-12-25T18:32:19+00:00",
+            "collected_at": "2026-12-25T22:21:25.920336+00:00"
+        },
+        {
+            "id": "b06e0d0936265cd6b40d2c6ee48dc7727858091b257269b46692d163fff6e358",
+            "title": "Attacker Abuses University’s Firewall in WordPress Campaign That Scanned Over 351,000 Sites",
+            "description": "Cybersecurity researchers have disclosed details of a large-scale campaign in which a threat actor used a firewall belonging to an Indonesian university's network as attack infrastructure to target WordPress websites. \"The addresses 103.69.197[.]43 and 103.69.197[.]44 belong to an Indonesian university network and are one FreeBSD-based OPNsense firewall,\" Censys researchers Andrew Northern and",
+            "url": "https://thehackernews.com/2026/12/attacker-abuses-universitys-firewall-in.html",
+            "source": "The Hacker News",
+            "category": "cybersecurite",
+            "tags": [
+                "cybersecurite",
+                "hacking",
+                "vulnerabilites"
+            ],
+            "published_at": "2026-12-25T18:28:52+00:00",
+            "collected_at": "2026-12-25T22:21:23.492249+00:00"
+        },
+        {
+            "id": "c84cd62b2429dd7bf5482a8baedafea26498f2b1d9b13b34ac2c901d6c135318",
+            "title": "Challenging projects every programmer should try (2019)",
+            "description": "Comments",
+            "url": "https://austinhenley.com/blog/challengingprojects.html",
+            "source": "Hacker News",
+            "category": "developpement",
+            "tags": [
+                "open-source",
+                "programmation",
+                "startup"
+            ],
+            "published_at": "2026-12-25T18:26:27+00:00",
+            "collected_at": "2026-12-25T22:21:25.920397+00:00"
+        },
+        {
+            "id": "35c4a8d5fb29a30d04f4434d077740739f6fcde5a38a32bae6fc177a85fa178a",
+            "title": "Dev Mystery Hunt",
+            "description": "Hey all! I'm excited to announce Dev Mystery Hunt! It is a set of eight leisurely programming puzzles set in a silly retro MMO world, which you can solve in any programming language you want, in any order you want. Difficulty: I hand-crafted the puzzles to be below the difficulty level of Advent of Code. AI: I made the game without the use of AI and the general idea is that people would enjoy the puzzles without outsourcing them to AI as well. Available at https://devmysteryhunt.lamdera.app , opening on January 1st, 2027 at 18:00 UTC. IRC chatroom at #devmysteryhunt on Libera.Chat. See you there! Comments",
+            "url": "https://www.youtube.com/watch?v=GLnhonvVacE",
+            "source": "Lobsters",
+            "category": "developpement",
+            "tags": [
+                "amd",
+                "developpement",
+                "open-source",
+                "programmation"
+            ],
+            "published_at": "2026-12-25T18:02:55+00:00",
+            "collected_at": "2026-12-25T22:21:26.087208+00:00"
+        },
+        {
+            "id": "1f702447bc5ab4c1ffeeef7c91c80f5098db324edacf35faf61b848ef38d38b7",
+            "title": "Freenet 1.0",
+            "description": "Comments",
+            "url": "https://freenet.org/about/news/freenet-1-0/",
+            "source": "Hacker News",
+            "category": "developpement",
+            "tags": [
+                "open-source",
+                "programmation",
+                "startup"
+            ],
+            "published_at": "2026-12-25T18:01:56+00:00",
+            "collected_at": "2026-12-25T22:21:25.920195+00:00"
+        },
+        {
+            "id": "396394827588a7ad7c7ccb81496253dcc146ace93ccc37a4bd88dc91202835e4",
+            "title": "What makes a quantum programming language?",
+            "description": "Comments",
+            "url": "https://abhamra.com/blog/what-makes-a-quantum-pl/",
+            "source": "Hacker News",
+            "category": "developpement",
+            "tags": [
+                "open-source",
+                "programmation",
+                "startup"
+            ],
+            "published_at": "2026-12-25T17:59:16+00:00",
+            "collected_at": "2026-12-25T22:21:25.920782+00:00"
+        },
+        {
+            "id": "7a57b88e52bc068a52ce151685a5ac3123e8028efc1ba02e3871d3d311e73d18",
+            "title": "World's largest telescope dome perform its first half-turn",
+            "description": "Comments",
+            "url": "https://nautil.us/check-out-the-worlds-largest-telescope-dome-perform-its-first-ever-half-turn-1287912",
+            "source": "Hacker News",
+            "category": "developpement",
+            "tags": [
+                "open-source",
+                "programmation",
+                "startup"
+            ],
+            "published_at": "2026-12-25T17:57:49+00:00",
+            "collected_at": "2026-12-25T22:21:25.920368+00:00"
+        },
+        {
+            "id": "cb652fa7356336f93f919e6b140a5ee890f17cf35df4f48e1b702fe287c588ab",
+            "title": "Show HN: Rogue – Edit open-weight language models without using a refusal vector",
+            "description": "Comments",
+            "url": "https://github.com/italianconcerto/roguelm",
+            "source": "Hacker News",
+            "category": "developpement",
+            "tags": [
+                "open-source",
+                "programmation",
+                "startup"
+            ],
+            "published_at": "2026-12-25T17:48:18+00:00",
+            "collected_at": "2026-12-25T22:21:25.920463+00:00"
+        },
+        {
+            "id": "11e0a73776781337cb9f1f845aea80425c75325c73b39a27848df84790376464",
+            "title": "Leonard Bernstein – What is a Melody? [video]",
+            "description": "Comments",
+            "url": "https://www.youtube.com/watch?v=rytQgMhjh5I",
+            "source": "Hacker News",
+            "category": "developpement",
+            "tags": [
+                "open-source",
+                "programmation",
+                "startup"
+            ],
+            "published_at": "2026-12-25T17:44:51+00:00",
+            "collected_at": "2026-12-25T22:21:25.920834+00:00"
+        },
+        {
+            "id": "44c2a97e0d115e5499ee1db2b1223e229cbf7292d8860df21cf177526d5d919b",
+            "title": "How Google builds a data center supply chain AI platform with ADK and MCP",
+            "description": "Comments",
+            "url": "https://developers.googleblog.com/how-google-builds-a-data-center-supply-chain-ai-platform-with-adk-and-mcp/",
+            "source": "Hacker News",
+            "category": "developpement",
+            "tags": [
+                "open-source",
+                "programmation",
+                "startup"
+            ],
+            "published_at": "2026-12-25T17:35:19+00:00",
+            "collected_at": "2026-12-25T22:21:25.920756+00:00"
+        },
+        {
+            "id": "29356c40f4d45a359bb0c119b54725a566914082d1b249efa94a4749358fdcca",
+            "title": "Hackers Exploit Coinbase Deposit Processing Bug to Steal Corporate Funds",
+            "description": "Attackers exploited a bug in Coinbase's deposit processing today to steal the cryptocurrency exchange's own money, the company said. It called the loss \"a small amount\" of corporate cash and said the bug has been patched, that there was no access to its systems or accounts, and that customer funds were not affected. \"Earlier this morning we detected a deposit processing bug that was exploited",
+            "url": "https://thehackernews.com/2026/12/hackers-exploit-coinbase-deposit.html",
+            "source": "The Hacker News",
+            "category": "cybersecurite",
+            "tags": [
+                "cybersecurite",
+                "hacking",
+                "vulnerabilites"
+            ],
+            "published_at": "2026-12-25T17:19:21+00:00",
+            "collected_at": "2026-12-25T22:21:23.492328+00:00"
+        },
+        {
+            "id": "86217c48808cf9d23130825ec64cedaf21f8e9f15bbaa35958766e2dc97f832f",
+            "title": "Show HN: Microsprite – Pixel art editor with Godot/Phaser export and MCP",
+            "description": "Comments",
+            "url": "https://microsprite.com/",
+            "source": "Hacker News",
+            "category": "developpement",
+            "tags": [
+                "open-source",
+                "programmation",
+                "startup"
+            ],
+            "published_at": "2026-12-25T17:03:56+00:00",
+            "collected_at": "2026-12-25T22:21:25.921027+00:00"
+        },
+        {
+            "id": "928e2b992fcdf51ebf66abec6ccaba85c09d59eb82a7e2830695bb4e741b1d0f",
+            "title": "Meeting the Moment: A Global Fight for a Free Internet",
+            "description": "The internet is global, and so is EFF’s work defending people’s rights in the digital age. Free speech and digital privacy aren’t regional perks. They are fundamental rights. Whether you’re a teenager in Sydney, a blogger in Riyadh, or a queer artist in Accra, whoever controls what you can say, see, and share shapes how freely you can live online. Few issues have dominated this year’s digital rights agenda quite like age verification. In Australia, we supported legal action challenging last year’s social media ban for users under 16. In the UK, we’ve continued to fight proposals seeking to regulate access to online services, from social media bans to digital ID requirements for access. In Brazil, we pushed the Data Protection Agency in charge of age assurance regulation to reject a blanket approach to age-gating obligations and to establish strong privacy protections to mitigate harms. And in the EU, we’re fighting the recently announced Kids Act alongside partners like European Digital Rights (EDRi) . Everywhere these laws pass, the result is the same: young people cut off from their communities and information they rely on, and everyone forced to hand over sensitive data just to get online. The same proposals are spreading across the U.S., too. We also hosted a global virtual meeting to learn more about pending legislation in the Middle East, Latin America and beyond, and recently spoke to a coalition in Bosnia and Herzegovina about age verification methods and legislation. The scramble to find an effective age verification method shows us that there isn't one, and we’ll continue to urge policymakers to tackle the issues of online safety with holistic and targeted measures rather than the harmful catch-all approach they seem committed to be implementing. Free speech and digital privacy aren’t regional perks. Age verification grabbed the headlines, but it wasn’t the only way platforms gatekept what people could say. When platforms remove posts about LGBTQ+ lives or abortion care, people lose access to information they need and communities they depend on. We convened advocates and academics every month to document that censorship, we pressed platforms’ content moderation teams directly, and we weighed in once again on the use of automation and AI in content moderation . To make sure the people most affected aren’t an afterthought, we brought a rights-first, evidence-based perspective into the rooms where global standards for online safety, speech, and surveillance are set. That included responses to the UN Special Rapporteur’s call for submissions on media censorship in Palestine , the European Commission consultation on the DSA Trusted Flagger Guidelines , and the OHCHR consultation on the protection of human rights defenders in the digital age. Centering—and standing in solidarity with—individuals whose voices are impacted by censorship is a core component of our international work. After beginning the year celebrating the long-awaited release of Alaa Abd El Fattah , we turned our focus to Osama Khalid , a Saudi doctor, Arabic Wikipedia administrator, and blogger who contributed to EFF’s HTTPS Everywhere . If you used HTTPS Everywhere to protect your browsing, you benefited from Osama’s work. Detained in July 2020, Osama has seen his sentence shift from five years to 32, then 25, and most recently 14, a discrepancy that underscores the arbitrary nature of the process. Working with ALQST and students from the University of York’s Centre for Applied Human Rights, we launched our Offline campaign and continue to call for his immediate release. Our Speaking Freely series is another way we help make sure a diverse set of voices from around the world are heard. This year’s conversations included legal scholar and author Jacob Mchangama , as well as Lina Attalah , whose independent news outlet in Egypt is now the focus of a global media freedom campaign . The people closest to a fight know best what’s at stake, so we ground our international work in local partnerships. This year EFF’s Director of Public Interest Technology, Babette Ngene, joined the IFEX Council, further deepening our collaboration with the network; Paige Collings continued on the Board of EDRi , Europe’s largest digital rights network ; Jillian York serves on the Open Tech Fund’s advisory council ; and colleagues across EFF advised projects and events around the world. The cancellation of this year's RightsCon, the largest annual gathering of the global digital rights community, was a loss for a movement that depends on spaces to meet freely, and a reminder of how fragile those spaces are. But the cancellation didn’t stop the community from coming together. Our team attended events like MozFest , Privacy Camp , and FIFAfrica , to discuss and organize in response to the increasing centralization of technology and discriminatory use of AI tools in policing. At the Global Gathering , we organized a meeting of activists from around the world who, like us, are working to defend those who are in prison for their speech, use, or development of technology. One major unifying thread through all these events is the idea that it's people, not tech, at the forefront of our future. Our international work also ensures that internet users and those subject to the harms of technology are empowered and aware of the potential harms they face. After all, privacy isn't just an individual concern— it's a collective one . This led to the creation of our Take Back Ctrl zine , which pulls together tips for four common situations where people can reclaim their rights and was launched at the LUmkA gallery exhibition, Privacy Index . We launched a magazine with the queer arts collective, “ Desire Lines: Encoding Queer Digital Futures ,” which pulled together the visions of seven authors who explore a digital world that dreams wilder and exists louder. Our social media initiative, LGBT Q&A , also launched a second season for people to ask EFF and other experts questions about their digital rights concerns. Moving into 2027, we know the fight for a better digital age will be complex, and there remains a perennial threat from those in power to curtail the spaces where people gather, speak, and organize, online and offline. We also know that the narratives and discourses that allow for these harms to proliferate are being replicated between countries, including the United States, which is why the fight against them must travel too. But if there’s anything that 36 years of EFF has taught us, it's that people working together across borders can win. Everywhere we work, the goal is the same: a world where your rights don’t depend on where you live, and where you can speak, learn, and find community without a government or gatekeeper deciding for you. Join us as we work to build a more just, inclusive, and free digital world.",
+            "url": "https://www.eff.org/deeplinks/2026/12/meeting-moment-global-fight-free-internet",
+            "source": "Electronic Frontier Foundation",
+            "category": "cloud",
+            "tags": [
+                "aws",
+                "git",
+                "internet",
+                "liberte",
+                "privacy",
+                "rust"
+            ],
+            "published_at": "2026-12-25T17:01:59+00:00",
+            "collected_at": "2026-12-25T22:21:40.291096+00:00"
+        },
+        {
+            "id": "33db26e2fa97dc313e06a7d21b4b3bf0ceb6ed3b117a7c4afed7f6fe9b739079",
+            "title": "Inside Venice, bitcoin pioneer Erik Voorhees’ $1 billion private AI company",
+            "description": "",
+            "url": "https://www.coindesk.com/business/2026/12/25/inside-venice-bitcoin-pioneer-erik-voorhees-usd1-billion-private-ai-company",
+            "source": "CoinDesk",
+            "category": "blockchain_web3",
+            "tags": [
+                "bitcoin",
+                "blockchain",
+                "crypto"
+            ],
+            "published_at": "2026-12-25T17:00:00+00:00",
+            "collected_at": "2026-12-25T22:21:39.970824+00:00"
+        },
+        {
+            "id": "7142573127ed9c4160c0de12b2210b801a618efe8f1887dc1de66a753be3f653",
+            "title": "The Biggest Crypto Celebrity Controversies of 2026",
+            "description": "From Donald Trump and Hunter Biden to Iggy Azalea and Floyd Mayweather, celebrity crypto ventures sparked legal battles, political scrutiny, and spectacular token collapses in 2026. Key TakeawaysCelebrity meme coins attracted renewed legal and political scrutiny in 2026, including congressional calls to investigate Donald Trump's token and lawsuits involving Caitlyn Jenner and Iggy Azalea.Hunter Biden […]",
+            "url": "https://news.bitcoin.com/featured/biggest-crypto-celebrity-controversies-2026/",
+            "source": "Bitcoin.com News",
+            "category": "cloud",
+            "tags": [
+                "aws",
+                "bitcoin",
+                "blockchain",
+                "crypto"
+            ],
+            "published_at": "2026-12-25T17:00:00+00:00",
+            "collected_at": "2026-12-25T22:21:40.075243+00:00"
+        },
+        {
+            "id": "f30c5b2b39a0254f809455479febfe056ff288e03d2dd3231f330531beda490a",
+            "title": "Show HN: Rejigged - New Designs from Technic sets you already own",
+            "description": "Comments",
+            "url": "https://rejigged.app/",
+            "source": "Hacker News",
+            "category": "developpement",
+            "tags": [
+                "open-source",
+                "programmation",
+                "startup"
+            ],
+            "published_at": "2026-12-25T16:49:28+00:00",
+            "collected_at": "2026-12-25T22:21:25.920727+00:00"
+        },
+        {
+            "id": "38f5c1382257659e49a237ba417d9c5aefbffd5cba7ac8890e0bc5576d8b9648",
+            "title": "What are you doing this weekend?",
+            "description": "Feel free to tell what you plan on doing this weekend and even ask for help or feedback. Please keep in mind it’s more than OK to do nothing at all too!",
+            "url": "https://lobste.rs/s/fny2xq/what_are_you_doing_this_weekend",
+            "source": "Lobsters",
+            "category": "developpement",
+            "tags": [
+                "developpement",
+                "open-source",
+                "programmation"
+            ],
+            "published_at": "2026-12-25T16:41:37+00:00",
+            "collected_at": "2026-12-25T22:21:26.087022+00:00"
+        },
+        {
+            "id": "5e50cec183d9094c118e0f67ce1bee338ad68dcd8c19896684745b78619dfd38",
+            "title": "Ask HN: Christmas HN Edition?",
+            "description": "Comments",
+            "url": "https://news.ycombinator.com/item?id=51050983",
+            "source": "Hacker News",
+            "category": "developpement",
+            "tags": [
+                "open-source",
+                "programmation",
+                "startup"
+            ],
+            "published_at": "2026-12-25T16:21:43+00:00",
+            "collected_at": "2026-12-25T22:21:25.920909+00:00"
+        },
+        {
+            "id": "8eb71c38590628ae0c5afefd27c092af7b4b0d0a15cb05c9a4afd2b7cd140a11",
+            "title": "Review: Schrödinger's Call (Switch 2) - A Thrillingly Well-Told Narrative, Weird & Heavy",
+            "description": "\"Oh, you can't help that,\" said the Cat: \"We're all mad here.\". Schrödinger's Call launched on the Switch 1 eShop in May 2026 and October on Switch 2 . We weren't able to review it at the time, but as part of our new festive-catch-up tradition , let's open this book and take a look... Happy holidays from all of us here at Nintendo Life! What better way is there to help celebrate this time of connection, merriment, tradition, and nostalgia than a cosy little visual novel that explicates existential questions about regret, trauma, and the nature of one’s inevitable passage into death? Read the full article on nintendolife.com",
+            "url": "https://www.nintendolife.com/reviews/nintendo-switch-2/schrodingers-call",
+            "source": "Nintendo Life",
+            "category": "gaming",
+            "tags": [
+                "gaming",
+                "nintendo"
+            ],
+            "published_at": "2026-12-25T16:00:00+00:00",
+            "collected_at": "2026-12-25T22:21:38.514963+00:00"
+        },
+        {
+            "id": "6db379bbc81eb79d467da42aced22624be66a50d4d77dea66233ccd6c5bc77d2",
+            "title": "Adminer Fixes Critical Pre-Auth RCE Flaw, But Official Docker Image Still Ships Vulnerable Version",
+            "description": "Adminer has released version 6.3.4 to close a critical flaw that allowed a visitor without an account to run code on the web server via the login page. The attack goes through the database management tool's PostgreSQL connection code. Its maintainer rates the flaw 9.8 out of 10 in a security advisory published today and says the official Docker image is affected as it ships. Updating the usual",
+            "url": "https://thehackernews.com/2026/12/adminer-fixes-critical-pre-auth-rce.html",
+            "source": "The Hacker News",
+            "category": "devops",
+            "tags": [
+                "cybersecurite",
+                "docker",
+                "hacking",
+                "vulnerabilites"
+            ],
+            "published_at": "2026-12-25T15:53:47+00:00",
+            "collected_at": "2026-12-25T22:21:23.492407+00:00"
+        },
+        {
+            "id": "62f77d4ddf9d91aac245c94f879dd88e92cc600c0989a0bf4d0f0e340e7dbc28",
+            "title": "Inference Cooperative",
+            "description": "Comments",
+            "url": "https://docs.inference.coop/",
+            "source": "Hacker News",
+            "category": "developpement",
+            "tags": [
+                "open-source",
+                "programmation",
+                "startup"
+            ],
+            "published_at": "2026-12-25T15:49:54+00:00",
+            "collected_at": "2026-12-25T22:21:25.920259+00:00"
+        },
+        {
+            "id": "977dd5f6b313084e674081b25b0894e9ec8df88ac46bcec60237752d91d3658f",
+            "title": "Ask HN: Does Anthropic use opted-out Claude traces to build RL environments?",
+            "description": "Comments",
+            "url": "https://news.ycombinator.com/item?id=51050528",
+            "source": "Hacker News",
+            "category": "developpement",
+            "tags": [
+                "anthropic",
+                "open-source",
+                "programmation",
+                "startup"
+            ],
+            "published_at": "2026-12-25T15:34:21+00:00",
+            "collected_at": "2026-12-25T22:21:25.920699+00:00"
+        },
+        {
+            "id": "3c64961b8920ec5672a4fefdab807abc5878da3896161ec0a5509c52d365b25a",
+            "title": "Homemade 1,640ft-range microwave drone defense system costs just $270 to make — video demonstrates large contraption downing four quadcopters",
+            "description": "Tech Ingredients democratizes drone defense with a homemade drone killer that costs around $270 in total to put together.",
+            "url": "https://www.tomshardware.com/tech-industry/drones/homemade-1-640ft-range-microwave-drone-defense-system-costs-just-usd270-to-make-video-demonstrates-large-contraption-downing-four-quadcopters",
+            "source": "Tom's Hardware",
+            "category": "hardware",
+            "tags": [
+                "cpu",
+                "gpu",
+                "hardware",
+                "pc"
+            ],
+            "published_at": "2026-12-25T15:28:06+00:00",
+            "collected_at": "2026-12-25T22:21:27.692994+00:00"
+        },
+        {
+            "id": "e20a35b45bf7aaf4769a86a0edd719cfd97902e39de245b571d9338b8a7e094d",
+            "title": "Google finds year-old Anacron backdoor affecting Debian, Ubuntu, Kali Linux",
+            "description": "Google security researchers discovered a backdoor planted a year ago in Debian's Anacron packages that could let threat actors with limited access to a Linux system elevate their privileges to root. [...]",
+            "url": "https://www.bleepingcomputer.com/news/security/google-finds-year-old-anacron-backdoor-affecting-debian-ubuntu-kali-linux/",
+            "source": "BleepingComputer",
+            "category": "linux",
+            "tags": [
+                "cybersecurite",
+                "linux",
+                "malware",
+                "ransomware"
+            ],
+            "published_at": "2026-12-25T15:21:32+00:00",
+            "collected_at": "2026-12-25T22:21:23.319336+00:00"
+        },
+        {
+            "id": "414d06010e291d0430e7f8a7be5f09597a9e9b36750a517009b8534793c7f04b",
+            "title": "The Grug Brained AI-Developer: An LLM appendix",
+            "description": "Comments",
+            "url": "https://blog.remote-mcp.com/p/the-grug-brained-ai-developer-an-e3a",
+            "source": "Lobsters",
+            "category": "intelligence_artificielle",
+            "tags": [
+                "developpement",
+                "llm",
+                "open-source",
+                "programmation"
+            ],
+            "published_at": "2026-12-25T15:10:08+00:00",
+            "collected_at": "2026-12-25T22:21:26.086787+00:00"
+        },
+        {
+            "id": "c37cc4f4a42c9c758452cbe0e1bcb7a8f659df4087b2facb1f571eb77074bba1",
+            "title": "AI is becoming a second brain at the expense of your first one",
+            "description": "The risk isn’t just that we’ll get lazy and become lousy at critical thinking; the risk is that we’ll outsource our judgement and lose the ability to make qualitative, moral, and interpersonal judgments altogether.",
+            "url": "https://stackoverflow.blog/2026/12/25/ai-is-becoming-a-second-brain-at-the-expense-of-your-first-one/",
+            "source": "Stack Overflow Blog",
+            "category": "developpement",
+            "tags": [
+                "developpement",
+                "programmation",
+                "stackoverflow"
+            ],
+            "published_at": "2026-12-25T15:00:00+00:00",
+            "collected_at": "2026-12-25T22:21:25.413788+00:00"
+        },
+        {
+            "id": "eb49201c6b8ef88411df64ed95c9bcd88115e787a030dfe8fee38861fb083eb7",
+            "title": "TeamGroup T-Force Delta RGB DDR5-6400 C32 2x16GB review: The RGB diffuser is not the only bright spot",
+            "description": "The T-Force Delta RGB DDR5-6400 C32 is a new memory kit that hit the market. Can it outperform the existing competition?",
+            "url": "https://www.tomshardware.com/pc-components/ram/teamgroup-t-force-delta-rgb-ddr5-6400-c32-2x16gb-review",
+            "source": "Tom's Hardware",
+            "category": "hardware",
+            "tags": [
+                "cpu",
+                "gpu",
+                "hardware",
+                "pc"
+            ],
+            "published_at": "2026-12-25T15:00:00+00:00",
+            "collected_at": "2026-12-25T22:21:27.693075+00:00"
+        },
+        {
+            "id": "1fd28b2a7e94624dfc872446fca4a03eada5b0634d28abc793928f966f73679c",
+            "title": "The best Boxing Day tech deals at Amazon UK, Argos, Currys, Very, and more",
+            "description": "Christmas gifting may be over with, so you can now guilt-free secure yourself a Boxing Day tech deal. Here's a list of the best discounts from retailers including UK outlets such as Amazon, Currys, Argos, Very, and more.",
+            "url": "https://www.tomshardware.com/pc-components/the-uks-best-boxing-day-tech-deals-at-amazon-argos-currys-very-and-more-huge-price-drops-on-gaming-pcs-3d-printers-laptops-and-peripherals",
+            "source": "Tom's Hardware",
+            "category": "hardware",
+            "tags": [
+                "cpu",
+                "gpu",
+                "hardware",
+                "pc"
+            ],
+            "published_at": "2026-12-25T15:00:00+00:00",
+            "collected_at": "2026-12-25T22:21:27.693157+00:00"
+        },
+        {
+            "id": "dd265b9549c60e3686bfea37ffc70878a98800725370f4b48da6ceff8908e6eb",
+            "title": "It’s time to update the store-of-value definition in the age of AI and hacking",
+            "description": "",
+            "url": "https://www.coindesk.com/opinion/2026/12/25/it-s-time-to-update-the-store-of-value-definition-in-the-age-of-ai-and-hacking",
+            "source": "CoinDesk",
+            "category": "blockchain_web3",
+            "tags": [
+                "bitcoin",
+                "blockchain",
+                "crypto"
+            ],
+            "published_at": "2026-12-25T15:00:00+00:00",
+            "collected_at": "2026-12-25T22:21:39.970918+00:00"
+        },
+        {
+            "id": "6fdb796032638b5a307fdb165fd669f106efbc0d2be4a6395831d8f7bcfcf852",
+            "title": "App of the Year 2026: The 5 Platforms That Expanded Crypto’s Reach",
+            "description": "Polymarket and Kalshi, Robinhood, Hyperliquid's Trade.xyz, Uniswap and Fomo: the crypto apps that defined 2026, ranked.",
+            "url": "https://news.bitcoin.com/featured/app-of-the-year-2026-5-platforms-expanded-crypto-reach/",
+            "source": "Bitcoin.com News",
+            "category": "blockchain_web3",
+            "tags": [
+                "bitcoin",
+                "blockchain",
+                "crypto"
+            ],
+            "published_at": "2026-12-25T15:00:00+00:00",
+            "collected_at": "2026-12-25T22:21:40.075291+00:00"
+        },
+        {
+            "id": "da2f7bc08c9ff95b27b9744422b809b25fdaaf21dce50788650a198d3da5c7d0",
+            "title": "Found a backdoor on my NixOS laptop",
+            "description": "Comments",
+            "url": "https://discourse.nixos.org/t/found-a-backdoor-on-my-nixos-laptop-disguised-as-a-nix-update-service/80793",
+            "source": "Hacker News",
+            "category": "developpement",
+            "tags": [
+                "open-source",
+                "programmation",
+                "startup"
+            ],
+            "published_at": "2026-12-25T14:59:10+00:00",
+            "collected_at": "2026-12-25T22:21:25.920568+00:00"
+        },
+        {
+            "id": "35f93fe11f6c122c8902c905bbcac94b89ef27318e33c6fa4a118def72083980",
+            "title": "Japanese residents sue over 170-foot-tall data center in neighborhood, demand it be classified as a factory — residents complain about black smoke and heat, but gov’t leaves judgment call to developers, others",
+            "description": "Inzai City residents are suing the private company that approved the project, arguing that these are factories and shouldn't be placed near homes.",
+            "url": "https://www.tomshardware.com/tech-industry/data-centers/japanese-residents-sue-over-170-foot-tall-data-center-in-neighborhood-demand-it-be-classified-as-a-factory-residents-complain-about-black-smoke-and-heat-but-govt-leaves-judgment-call-to-developers-others",
+            "source": "Tom's Hardware",
+            "category": "hardware",
+            "tags": [
+                "cpu",
+                "gpu",
+                "hardware",
+                "pc"
+            ],
+            "published_at": "2026-12-25T14:30:00+00:00",
+            "collected_at": "2026-12-25T22:21:27.693251+00:00"
+        },
+        {
+            "id": "ed1b2807dea14921235ac2a29ef1d047f1893f9d31b5d41cd9db57a4d3ee9ff6",
+            "title": "Coinbase exploited for more than $80 million through deposit-processing bug",
+            "description": "",
+            "url": "https://www.coindesk.com/business/2026/12/25/coinbase-exploited-for-usd80-million",
+            "source": "CoinDesk",
+            "category": "cybersecurite",
+            "tags": [
+                "bitcoin",
+                "blockchain",
+                "crypto"
+            ],
+            "published_at": "2026-12-25T14:24:30+00:00",
+            "collected_at": "2026-12-25T22:21:39.970950+00:00"
+        },
+        {
+            "id": "e9ba83e83ad219587bc67bde56a993623a1bf28832aca59376fe0b762d9a7a4b",
+            "title": "Post-Millennium Problem 1",
+            "description": "Comments",
+            "url": "https://johncarlosbaez.wordpress.com/2026/12/25/post-millennium-problem-1/",
+            "source": "Hacker News",
+            "category": "developpement",
+            "tags": [
+                "open-source",
+                "programmation",
+                "startup"
+            ],
+            "published_at": "2026-12-25T14:11:51+00:00",
+            "collected_at": "2026-12-25T22:21:25.920422+00:00"
+        },
+        {
+            "id": "29785e3848eb4ff468be9985e6b34b1967f2d92aa39afa318fecad1a85b32d97",
+            "title": "Ladybird 2026.52.0 (alpha); password manager improvements, among others",
+            "description": "Comments",
+            "url": "https://github.com/LadybirdBrowser/ladybird/releases/tag/2026.52.0",
+            "source": "Hacker News",
+            "category": "developpement",
+            "tags": [
+                "open-source",
+                "programmation",
+                "startup"
+            ],
+            "published_at": "2026-12-25T14:05:26+00:00",
+            "collected_at": "2026-12-25T22:21:25.920965+00:00"
+        },
+        {
+            "id": "c1a1f3c3ce79d2ffaf8d5b0b219d5461adbbb551bdded3d65ff817ca22d32b06",
+            "title": "Media maker Maxell cheers 47% boom in CD and DVD sales",
+            "description": "Iconic blank media mogul Maxell has taken to social media to cheer a reported boom in the sales of CDs and DVDs, which are as much as 47% up according to a large UK charity.",
+            "url": "https://www.tomshardware.com/pc-components/storage/media-maker-maxell-cheers-47-percent-boom-in-cd-and-dvd-sales-iconic-blank-media-maker-is-also-on-the-lookout-for-good-news-about-cassettes-blu-rays-and-flash-drives",
+            "source": "Tom's Hardware",
+            "category": "hardware",
+            "tags": [
+                "cpu",
+                "gpu",
+                "hardware",
+                "pc"
+            ],
+            "published_at": "2026-12-25T14:00:00+00:00",
+            "collected_at": "2026-12-25T22:21:27.693311+00:00"
+        },
+        {
+            "id": "f535926134f0822c8ea4a3ac3a8a7c7af43fa513777288c8155eba92bb445c53",
+            "title": "Ruby 4.1.0 Released",
+            "description": "Comments",
+            "url": "https://www.ruby-lang.org/en/news/2026/12/25/ruby-4-1-0-released/",
+            "source": "Lobsters",
+            "category": "developpement",
+            "tags": [
+                "developpement",
+                "open-source",
+                "programmation"
+            ],
+            "published_at": "2026-12-25T13:56:29+00:00",
+            "collected_at": "2026-12-25T22:21:26.087101+00:00"
+        },
+        {
+            "id": "f53ecd79d6451883e46eb3cb84ad9705a5726e68d4b27de28b9211bbc8b8d606",
+            "title": "A programmable 3D Christmas tree with 1000 lights inspired by Matt Parker",
+            "description": "Comments",
+            "url": "https://progklub.si/news/programmable-christmas-tree/",
+            "source": "Hacker News",
+            "category": "developpement",
+            "tags": [
+                "open-source",
+                "programmation",
+                "startup"
+            ],
+            "published_at": "2026-12-25T13:50:14+00:00",
+            "collected_at": "2026-12-25T22:21:25.920938+00:00"
+        },
+        {
+            "id": "8561ce065e3cd2a92a634777fa71ee9dff6f1bd5b4e72ee65bdae39f33369c21",
+            "title": "The Grug Brained Developer (2022)",
+            "description": "Comments",
+            "url": "https://grugbrain.dev/",
+            "source": "Hacker News",
+            "category": "developpement",
+            "tags": [
+                "open-source",
+                "programmation",
+                "startup"
+            ],
+            "published_at": "2026-12-25T13:35:44+00:00",
+            "collected_at": "2026-12-25T22:21:25.920542+00:00"
+        },
+        {
+            "id": "a3701bbd8a39787f0414c4e5c4d7b222499ec12481994191554e2f4557bf846c",
+            "title": "Streamer clones unreleased indie game with Claude in 20 minutes, spurring backlash",
+            "description": "xQc rips off an upcoming Steam game using Claude and has the original game's indie developer \"disappointed and stressed out\"",
+            "url": "https://www.tomshardware.com/tech-industry/artificial-intelligence/streamer-clones-unreleased-indie-game-with-claude-in-20-minutes-spurring-backlash-what-if-i-stole-this-guys-game-dev-fears-more-ai-copycats-will-follow",
+            "source": "Tom's Hardware",
+            "category": "hardware",
+            "tags": [
+                "anthropic",
+                "cpu",
+                "gpu",
+                "hardware",
+                "pc"
+            ],
+            "published_at": "2026-12-25T13:29:07+00:00",
+            "collected_at": "2026-12-25T22:21:27.693398+00:00"
+        },
+        {
+            "id": "7aa80b5635ea77466c3ed497e1c724ff1111e4a6fe75df24a88aee32775f4520",
+            "title": "All I Want for Christmas Is a Bitcoin Bottom — Week in Review",
+            "description": "This editorial is from this week’s edition of the newsletter Week in Review, sent to subscribers on Friday. Subscribe to the newsletter to get this weekly editorial the second it’s finished. The newsletter also includes the biggest stories of the week, with a comment on each story. As of Christmas Eve, Bitcoin is trading around […]",
+            "url": "https://news.bitcoin.com/opinion-and-analysis/all-i-want-for-christmas-is-a-bitcoin-bottom-week-in-review/",
+            "source": "Bitcoin.com News",
+            "category": "blockchain_web3",
+            "tags": [
+                "bitcoin",
+                "blockchain",
+                "crypto"
+            ],
+            "published_at": "2026-12-25T13:27:46+00:00",
+            "collected_at": "2026-12-25T22:21:40.075388+00:00"
+        },
+        {
+            "id": "c8732e0ebcf465913c26042d50b996b5e67ec8715d314deb0f296a898e955888",
+            "title": "AI lab crams an entire text-to-speech AI into a 2,795-byte QR code",
+            "description": "Ampixa Labs has fit its open-source sanoTTS text-to-speech model, all 8,979 parameters of it, into one 2,795-byte QR code.",
+            "url": "https://www.tomshardware.com/tech-industry/artificial-intelligence/nepal-based-ai-lab-squeezes-a-text-to-speech-model-into-a-single-qr-code-all-2-795-bytes-load-from-the-square-itself-with-no-model-download",
+            "source": "Tom's Hardware",
+            "category": "hardware",
+            "tags": [
+                "cpu",
+                "gpu",
+                "hardware",
+                "pc"
+            ],
+            "published_at": "2026-12-25T13:00:00+00:00",
+            "collected_at": "2026-12-25T22:21:27.693454+00:00"
+        },
+        {
+            "id": "66749d35b64dcc5297ece3861efe7c9c98c23bcc2a802d36a63a63b34d341f5a",
+            "title": "Feature: Jingle All The Wii - Remembering The Year Santa Pulled Off The Impossible",
+            "description": "A Christmas Miiracle. We've all seen that video of the excited child on Christmas morning opening a present and screaming, \"It's a Nintendo 64!!!\" For Christmas 2007, I had dreams of being the very same. The Nintendo Wii was the hot new toy on the block, and I wanted nothing more than to hit those screaming highs of Nice List ecstasy. The only issue was that, after a bumper launch year, every other child in the world was doing the same, and, as my poor Mum and Dad can attest, Father Christmas was having trouble managing the demand. The Wii was sold out everywhere, and regardless of how many children had it on their Christmas list, the elves couldn't work fast enough to make more. Read the full article on nintendolife.com",
+            "url": "https://www.nintendolife.com/features/jingle-all-the-wii-remembering-the-year-santa-pulled-off-the-impossible",
+            "source": "Nintendo Life",
+            "category": "gaming",
+            "tags": [
+                "gaming",
+                "nintendo"
+            ],
+            "published_at": "2026-12-25T13:00:00+00:00",
+            "collected_at": "2026-12-25T22:21:38.515080+00:00"
+        },
+        {
+            "id": "e1da5b242f1700ac3a1cce30d1f3a038606a99878b54df71bb71c1d2f17b6021",
+            "title": "The SEC is breaking down the barriers between Wall Street and crypto",
+            "description": "",
+            "url": "https://www.coindesk.com/tokenization/2026/12/25/the-sec-is-breaking-down-the-barriers-between-wall-street-and-crypto",
+            "source": "CoinDesk",
+            "category": "blockchain_web3",
+            "tags": [
+                "bitcoin",
+                "blockchain",
+                "crypto"
+            ],
+            "published_at": "2026-12-25T13:00:00+00:00",
+            "collected_at": "2026-12-25T22:21:39.970982+00:00"
+        },
+        {
+            "id": "abc734549c57ce19cb5dab26757fa86b0fc2666591caf034ef353d4f5b898e5d",
+            "title": "Ray Dalio Predicts Debt Crisis, Urges Ditching Market Timing",
+            "description": "Ray Dalio warns of a debt crisis, urging diversification and 5-15% gold over market timing.",
+            "url": "https://news.bitcoin.com/finance/ray-dalio-predicts-debt-crisis-urges-ditching-market-timing/",
+            "source": "Bitcoin.com News",
+            "category": "blockchain_web3",
+            "tags": [
+                "bitcoin",
+                "blockchain",
+                "crypto"
+            ],
+            "published_at": "2026-12-25T13:00:00+00:00",
+            "collected_at": "2026-12-25T22:21:40.075429+00:00"
+        },
         {
             "id": "4883142f3523100b7a6bebc6f1e6500d3015d7b15003dc4feb48637be9605c9f",
             "title": "Your RK4 solver draws a smooth curve. Is it right?",
@@ -304,6 +1354,21 @@
             "collected_at": "2026-12-25T12:54:12.125042+00:00"
         },
         {
+            "id": "142912617678f9019f689b582fa7a08d2021dd180db12bca6e06f96161f14ec3",
+            "title": "The Teletext Museum",
+            "description": "Comments",
+            "url": "https://teletext.mb21.co.uk/",
+            "source": "Hacker News",
+            "category": "developpement",
+            "tags": [
+                "open-source",
+                "programmation",
+                "startup"
+            ],
+            "published_at": "2026-12-25T12:03:11+00:00",
+            "collected_at": "2026-12-25T22:21:25.920516+00:00"
+        },
+        {
             "id": "48964404df712f3320fe7154a1cd1aac20c9d8ac857ee1616ad57a874b5ff1f5",
             "title": "Seven-year-old Radeon VII still had 'REMOVE' plastic stuck to its VRM thermal pads — eBay buyer uncovers factory blunder behind intact AMD warranty sticker",
             "description": "One Reddit user took apart a used AMD Radeon VII from eBay and found factory plastic film still on its thermal pads.",
@@ -460,6 +1525,21 @@
             "collected_at": "2026-12-25T12:54:12.383487+00:00"
         },
         {
+            "id": "b98bdf9ce46405d139e1b83092b946b5fa461869a1c0f42cb6b2b08ab1df8018",
+            "title": "A V.92 software modem that connects to real modems, plus the BBS",
+            "description": "Comments",
+            "url": "https://github.com/D-Modem",
+            "source": "Hacker News",
+            "category": "developpement",
+            "tags": [
+                "open-source",
+                "programmation",
+                "startup"
+            ],
+            "published_at": "2026-12-25T10:52:14+00:00",
+            "collected_at": "2026-12-25T22:21:25.920886+00:00"
+        },
+        {
             "id": "1a034c3c76a420e8c96fd4e477d8be50db06060b48284455ffb6198e1c880622",
             "title": "Lazarus Deploys Rewritten BLINDINGCAN With Tools to Decrypt Chrome and Edge Passwords",
             "description": "Cybersecurity researchers have identified a new generation of a backdoor called BLINDINGCAN that has been put to use by the North Korea-linked Lazarus Group (aka Hidden Cobra), targeting a machine in Japan in November 2026. \"It keeps the command set and response formats of earlier builds, but its code is rewritten from scratch and now uses X25519 key agreement, ChaCha20 encryption, LZMA",
@@ -533,6 +1613,21 @@
             ],
             "published_at": "2026-12-25T09:15:38+00:00",
             "collected_at": "2026-12-25T12:53:52.765259+00:00"
+        },
+        {
+            "id": "e4a986529b68e4f9dd152ca0c01470050e95282c501ddc41b7275e3fefff291f",
+            "title": "C-Portify: USB-B to USB-C conversion kit",
+            "description": "Comments",
+            "url": "https://github.com/1c3d1v3r/C-Portify",
+            "source": "Hacker News",
+            "category": "developpement",
+            "tags": [
+                "open-source",
+                "programmation",
+                "startup"
+            ],
+            "published_at": "2026-12-25T09:12:35+00:00",
+            "collected_at": "2026-12-25T22:21:25.920859+00:00"
         },
         {
             "id": "5611198249cbce75c7b30442160d44578ebdf53636c380f9943940466336302b",
@@ -781,6 +1876,21 @@
             ],
             "published_at": "2026-12-25T04:43:34+00:00",
             "collected_at": "2026-12-25T12:53:56.169295+00:00"
+        },
+        {
+            "id": "1037b143aebbada5e3622ad55a3e40251650e5fc9713563554a293d1928c30b9",
+            "title": "A proposal for a new KDE design system",
+            "description": "Comments",
+            "url": "https://thelibre.news/a-proposal-for-a-new-kde-styling-system/",
+            "source": "Hacker News",
+            "category": "developpement",
+            "tags": [
+                "open-source",
+                "programmation",
+                "startup"
+            ],
+            "published_at": "2026-12-25T04:38:21+00:00",
+            "collected_at": "2026-12-25T22:21:25.920645+00:00"
         },
         {
             "id": "df87f403fb7d87001edbd2c571fec03d95a9c1593d2faba4fdb611489592980d",
@@ -648337,6 +649447,21 @@
             ],
             "published_at": null,
             "collected_at": "2026-12-25T12:53:54.317420+00:00"
+        },
+        {
+            "id": "2cd0c62e6691e64f4ad087c6cbf025e65b02fbf2a8a714b6140f94650082463d",
+            "title": "I tried Adam Mosseri’s $300 Negroni and unfortunately it’s very good",
+            "description": "I was tapping idly through Instagram stories earlier this year when a Negroni recipe stopped me in my tracks. Adam Mosseri, Meta's head of Instagram, was the author of the post. He and his friends, it said, had been working on a \"dialed\" Negroni recipe. For the uninitiated, a Negroni is a famously simple cocktail. […]",
+            "url": "https://www.theverge.com/tech/1060515/meta-instagram-adam-mosseri-negroni",
+            "source": "The Verge",
+            "category": "technologie",
+            "tags": [
+                "gadgets",
+                "internet",
+                "technologie"
+            ],
+            "published_at": null,
+            "collected_at": "2026-12-25T22:21:24.971159+00:00"
         }
     ]
 }
