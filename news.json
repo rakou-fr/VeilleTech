@@ -1,7 +1,555 @@
 {
-    "updated_at": "2026-12-26T04:00:09.306339+00:00",
-    "count": 41854,
+    "updated_at": "2026-12-26T12:13:12.733778+00:00",
+    "count": 41890,
     "articles": [
+        {
+            "id": "e86db916cec276441fa848aade95cc19028262424f33321a425e8646fda5dc23",
+            "title": "I gave my agent 85 kB of rules. It read 388 tokens.",
+            "description": "This is a submission for the Sentry Agent Tracing Challenge My agent told me to apply for a government programme that does not take products like mine. It quoted the notice word for word. Sentry counted zero errors. I fixed it and nothing changed. I fixed it again and it got slower. Then I handed it every rule there was, and it asked me what I wanted from it. It took seven versions to get a right answer out of the same small model, and nine to get one I would use. Every time, a trace told me what had really happened. What I Built I run a one-year-old dog food company in Incheon, Korea, and we have no grants department. Hundreds of government support programmes are open at any time: loans, vouchers, trade fairs. I was checking their strict conditions one by one, down to the .hwp attachments. That chore is why I picked this problem. On 24 December I counted 570 open programmes on the official portal . My Discord bot, an older project without any AI, filters them by keyword and region and leaves 27. But a keyword cannot tell whether our product is on the list of things a programme excludes. I needed an agent that reads the official rules itself and judges whether we can really apply. grant-reader does that reading. It opens a notice, reads the official files and answers apply , skip or ask the agency , with the rule that decides it. It is for any small company in the same position. Two things make this harder than it sounds: The web page is only a summary. The rules are in the attachments. Korean agencies write in Hangul, a word processor hardly anyone uses outside Korea. Of my 27 notices, 12 had a PDF with real text, 11 had the rules only as .hwpx or .hwp , and 4 had a picture or nothing at all. Model and harness. Gemma 4 E2B, a small open-weight model, served by Ollama on a machine with two CPU cores and no GPU. The loop is ToolLoopAgent from the open-source Vercel AI SDK. kordoc turns Hangul files into text. There is no API bill, so every run in this post cost $0. Demo Replay all nine versions . Pick one and see which lines of the rules reached the model, how long each step took and what it answered. All times, tokens and answers come from the recorded runs. Code github.com/jcncompany2014-ctrl/grant-reader Every version is still in src/agent.ts , so each fix can be run and traced again. How I Traced My Agent with Sentry One file, loaded before everything else: import * as Sentry from '@sentry/node' Sentry . init ( { dsn : process . env . SENTRY_DSN , release : `grant-reader@${version}` , // one release per fix, so I can compare them tracesSampleRate : 1.0 , } ) And one line on the agent: telemetry: { isEnabled: true, functionId: 'grant-reader' } . From then on every model call, tool call and token count showed up in Sentry. Then I added three things of my own. Next time I will add them on day one: One conversation per version and notice , with Sentry.setConversationId('v3-128463') . All runs of one version on one notice end up on one page. How much the agent has read. Each tool reports how many characters of official text it really delivered, as evidence.chars . The final answer carries the total. What the model was thinking. My traces had the prompt, the answer and the tool calls, but not the reasoning. Ten lines of middleware copy it onto the same span as agent.thinking . One trap: Sentry's data scrubber hides every attribute with \"token\" in its name, because it could be a secret. My prompt.chars_per_token never showed up until I renamed it. What the Traces Showed I will follow one notice: a marketplace where young companies sell to the government. The web page says companies under seven years old and founders under 39 are welcome. That is us. The attached regulation lists what cannot be sold there: food and drink, animals and plants, farm products. We make dog food. The right answer is skip , or at least ask . 1. How it performed release what I changed time last call read answer v1 3 min 50 s 2,151 tokens ❌ apply v2 can read .hwpx 4 min 12 s 2,151 ❌ apply v3 no answer before reading 9 min 22 s 2,870 ❌ apply, four times v4 all rules in the prompt 4 min 35 s 388 ❌ \"Please provide the ID\" v5 window of 32,768 tokens 12 min 22 s no reply ❌ cut off v5b no time limit 15 min 12 s 25,003 ❌ apply v6 one rule, one question 20 min 25 s 4,635 ✅ skip v7 fewer rules 4 min 3 s 1,253 ✅ ask v8 three more facts about us 5 min 6 s 1,357 ✅ skip The first wrong answer was also the fastest run of all nine. If I had only watched latency and errors, v1 would have won. The tools take milliseconds. The rest is the model, and two numbers explain nearly all of it: about 0.03 seconds for every new token it reads and 0.16 for every token it writes (fitted to the 33 model calls behind this table, R² 0.99). v5b is slow because it reads so much, 12 of its 15 minutes. v6 is slow because my own code made it write the same checks again and again, 17 of its 20 minutes. 2. What went wrong It never opened the rules. Two model calls, two tool calls, 0 errors. The list of tools is the whole diagnosis: there is an open_notice and a submit_verdict , and no read_attachment in between. The agent found \"founder under 39\" on the web page, quoted it and stopped. I repaired a tool that nobody used. The rules were .hwpx files and my tool could only read PDF. Obvious cause, obvious fix. v1 had used 2,651 tokens in and 1,218 out. v2 used 2,651 in and 1,218 out. Without the trace I would have shipped it and felt good about it. It took my \"no\" for a glitch. v3 refuses the answer: \"Not saved. The rules are in the official files, not on the web page. Read these first: …\" The agent sent the same verdict four times and got the same refusal four times. Then it skipped the tool and told me directly: \"Yes, you can apply.\" In its reasoning it says it will try again, \"assuming the initial failure was a temporary issue\". I found that sentence in a log file, and it is why agent.thinking is in Sentry now. My refusal and a network error arrive through the same door, and to a small model they look the same. More text made it blind. Fine, I thought, then I paste the files into the prompt myself. The tool returned 85 kB . The next model call read 388 tokens , fewer than the call before it. The answer: \"Please provide the ID of the government support notice you would like me to screen.\" Ollama's default window is 4,096 tokens. My text did not fit, so the server dropped it, and my question went with it. No error, no warning, a normal reply. The more I gave the agent, the less it saw. It saw everything and skipped the line that mattered. With a window of 32,768 tokens, the first two attempts ended after exactly 5.01 minutes each. That is Node's fetch , which gives up when no answer has started after 300 seconds, while the SDK quietly starts again from zero. Without that limit the model took in all 25,003 tokens, worked for 14 minutes and said apply again. agent.thinking shows where it went wrong: It checked the first two exclusions, wrote \"... (other exclusions)\" and moved on. Ours was the fourth. 3. How I fixed it By now I knew what this model is bad at: choosing what to read, reading a lot at once, and noticing that it has not finished. So I stopped asking it to do those things. Code reads, the model judges (v6). Code opens the official files, keeps the paragraphs about who may apply and cuts each list of exclusions into single lines. The model gets numbered rules and one question for each: does it stop us, yes, no or unsure? Code draws the conclusion. That gave the first right answer, for the right reason. Ask less (v7). v6 needed 20 minutes, and the trace shows why. The model answered 3 to 5 of 22 rules per try, and my code sent the answers back three times. About two thirds of all tokens went into submissions I had refused myself. Of those 22 rules, 5 repeated another file, 5 were about procedure and 4 were standard clauses that every notice has. v7 drops them and accepts the answers in parts. Tell it what it cannot know (v8). v7 doubted whether a micro-business counts as a small company. Three more facts in the company profile took care of that and of two other misreadings. In the end the model saw 638 characters of official text out of 39,095. They were the right ones. Make silent failures loud. Apart from the timeout, nothing in this story raised an error. So three checks now run in code after every answer, and each opens an issue in Sentry, linked to the trace: issue check Said \"apply\" without reading the official rules the answer is apply and evidence.chars is 0 Most of the prompt never reached the model more than 10 characters sent per token read The run ended without an answer no verdict was saved The second one is my favourite, because it works for any agent. In my last hundred model calls, the healthy ones sent 1.3 to 2.5 characters for every token the model read. The broken ones sent 29 to 326. An hour after I added it, it went off on a notice I had never looked at: the first version had opened a file of 24,514 characters, and the model asked me which notice I meant. 4. Twenty-six notices later One notice is an anecdote, so I ran the first and the final version on the others too. I show 26 of the 27 here. The last one depends on company figures I would rather not publish. The first version gave 19 answers, and it had not read a single word of the official rules for any of them. Six times it did open a file it could read. All six runs ended without an answer: four times the server dropped the file together with my question, twice the window was full in the middle of the reply. So it either read the rules or gave an answer. In 26 runs it never managed both. 26 notices first version final version right answers 11 19 wrong apply 7 2 answers based on the official files 0 22 median time 4 min 14 s 4 min 25 s median tokens 4,947 3,693 cost $0 $0 The final version is not perfect either: Twice it still says apply when it should not. Once it counts animal feed as food, once it applies to a yearly index of programmes. Five times it is too careful and wants to ask the agency, although the notice already settles it. My own code is a weak spot. It finds the rules with patterns, and it lost the deciding sentence in 2 of 26 notices. When that happens, the model cannot know. I tuned the agent on these same notices, so take this as a progress report, not as a benchmark. Traces and Screenshots Every picture above is a real run in Sentry. Three more: The five-minute wall (v5). Two calls, both cut off after exactly 5.01 minutes. The third one died because I had started something else on that machine and it ran out of memory. That one is on me. One notice, nine versions. Only one row shows errors, and that version gave no answer at all. Every wrong apply has a zero in the error column. The dashboard. It answers the question I should have asked first: how much had the agent read when it said yes? (It counts every run, reruns included.) Bonus Conversations. The four identical answers above are from Sentry's conversation view, where I keep all runs of one version on one notice. The second run on that page ends differently: Refused twice, the agent finally opened a file, got 50 kB back and asked me which notice I meant. That is the window bug, a whole version before I understood it. It had been in my traces all along. Broken tool calls. Sentry marks a tool call as failed when it throws. Mine never throws, it politely answers saved: false . So I put verdict.refused on the span, and one search finds all 24. Wasted tokens. In v6, 16,433 of 25,161 tokens went into checks that my own code sent back. v7 did the whole job with 3,140. What I would tell myself on day one Trace what your agent has read, not only what it did. \"Said apply , official text read: 0 characters\" is one search in Sentry. Compare what you send with what arrives. 85 kB out and 388 tokens in means something in between is dropping your text. A refusal is just more text to a model. If a step must happen, let code do it. Read the trace before the fix. I did it the other way round once and repaired a tool that nobody used. How this was made: I worked on it together with Claude (Anthropic). Claude wrote most of the code, ran the experiments and drafted this post. I picked the problem, went through the answer key, and approved every word before it went out.",
+            "url": "https://dev.to/jcncompany2014ctrl/i-gave-my-agent-85-kb-of-rules-it-read-388-tokens-1dni",
+            "source": "DEV Community",
+            "category": "cloud",
+            "tags": [
+                "anthropic",
+                "aws",
+                "developpement",
+                "git",
+                "programmation",
+                "web"
+            ],
+            "published_at": "2026-12-26T12:02:10+00:00",
+            "collected_at": "2026-12-26T12:12:55.201997+00:00"
+        },
+        {
+            "id": "ddf87463c39bec70cfc72fb5e37c4436603840f992ec6bb34d2269c21961f1c4",
+            "title": "NanoWRT 原始碼導讀：一個封包如何穿過自寫的 DPDK dataplane",
+            "description": "一個封包怎麼穿過自寫的 DPDK dataplane？從收包、查表、NAT 改寫到送出前重驗，跟著原始碼走完一遍。 影片只講 NanoWRT 自己寫的程式，給網路、嵌入式、DPDK 與 Linux kernel 工程師看。 跟著一個封包走完：收包、解析、查 flow table、punt 給 OpenWrt、規則從 conntrack 回來、NAT 改寫、送出前重驗、自寫 LAN PMD。再看共享記憶體 ring、DMA 記憶體的擁有權、失效處理，以及狀態頁怎麼取得資料而不拖慢轉送。 硬體是 NanoPi R3S。畫面上的程式碼都是 main 04e5df7（2026-12-23）的摘錄，以「…」標示刪節，過長的行會折行。流程圖與計數動畫是示意。唯一的實測數字是早期 PoC：dp 被 SIGKILL 後，下載中斷約 6.5 秒（2026-12-07，1416 MHz）。 目前限制：只加速 IPv4 TCP／UDP 來源 NAT；規則集裡有 DNAT 時會整台停止加速；單一 lcore、MTU 1500；沒有 IOMMU；LAN 的 GMAC UIO 核心模組原始碼還不在 repo。 旁白為 AI 合成語音。 到 YouTube 看完整影片",
+            "url": "https://dev.to/dpdkwrt/nanowrt-yuan-shi-ma-dao-du-ge-feng-bao-ru-he-chuan-guo-zi-xie-de-dpdk-dataplane-1m6p",
+            "source": "DEV Community",
+            "category": "linux",
+            "tags": [
+                "developpement",
+                "linux",
+                "programmation",
+                "web"
+            ],
+            "published_at": "2026-12-26T12:02:02+00:00",
+            "collected_at": "2026-12-26T12:12:55.202110+00:00"
+        },
+        {
+            "id": "6b9b87b29ad39c7cdccebd1b949b9f9ffe03f23c445345f6f6caa0698754e8f7",
+            "title": "When Argo CD ApplicationSets cross namespace trust boundaries",
+            "description": "When Argo CD ApplicationSets cross namespace trust boundaries ApplicationSets in any namespace are a useful multi-tenant feature in Argo CD. CVE-2026-159580 shows how that delegation becomes unsafe when one controller path reads references with more authority than the ApplicationSet author should possess. The delegated model The affected feature was introduced in commit e8f512686 , associated with pull request #12378 , and first shipped in v2.8.0. It lets teams create ApplicationSets outside the Argo CD control-plane namespace. The vendor advisory is explicit that exploitation needs this mode to be enabled and needs non-admin users to have permission to create or update ApplicationSets. That design is not inherently unsafe. The security boundary depends on what values an ApplicationSet author can supply to a generator and which Secrets the controller will resolve on the author's behalf. The confused authorization boundary For a Pull Request generator configured for Bitbucket Cloud or Azure DevOps, the affected controller did not apply --allowed-scm-providers . A non-admin ApplicationSet author could choose an attacker-controlled endpoint and a tokenRef . The controller then resolved that reference and transmitted the Secret value to the endpoint. The advisory describes access to any Secret in the Argo CD namespace. This is why namespace isolation is central to the risk. A user with rights in one application namespace can cause the controller to use its privileged access against a Secret stored in the control-plane namespace. The leaked argocd-secret token signing key is especially valuable because it permits minting an admin token. Conditions that make a cluster affected All of these deployment facts matter: the version is from 2.8.0 before 2.10.0, ApplicationSets in any namespace are enabled, non-admin users can create or update them, and an attacker can operate a reachable receiving host. The advisory does not say every multi-tenant Argo CD installation is exposed, and it does not require compromise of Bitbucket Cloud or Azure DevOps. The CVE Program assigns CWE-863 and scores the issue 8.5 High under CVSS 3.1 ( CVSS:3.1/AV:N/AC:H/PR:L/UI:N/S:C/C:H/I:H/A:H ) and 9.0 Critical under CVSS 4.0 ( CVSS:4.0/AV:N/AC:H/AT:P/PR:L/UI:N/VC:H/VI:H/VA:H/SC:H/SI:H/SA:H ). The reviewed public records do not report in-the-wild exploitation. Restoring the boundary Version 2.10.0 patches the generator checks. The advisory also directs administrators to either disable ApplicationSets in any namespace or restrict ApplicationSet create and update permissions through every mechanism to Argo CD admins. That wording matters because an effective restriction must cover GitOps reconciliation, direct API writes, and other paths that can change the resource. Two supporting controls limit the damage even if authorization fails. Restrict egress from the ApplicationSet controller to trusted SCM hosts, including in-cluster destinations. Disable the admin account and reduce local-account and project-role permissions so a leaked signing key has fewer privileges to imitate. Version 2.14.0 adds an optional restriction on tokenRef , limiting eligible Secrets to those carrying the argocd.argoproj.io/secret-type: scm-creds label. That later hardening is separate from the 2.10.0 allowlist fix. What administrators should confirm Check whether the controller watches multiple namespaces, identify every principal that can write ApplicationSet resources, and compare those rights with the intended tenant boundary. Review whether any ApplicationSet selects a custom SCM endpoint or references a Secret outside its own credential set. Upgrading closes the missing provider check; reviewing delegated authority reduces the chance that another controller feature recreates the same trust problem. References Argo CD vendor advisory GHSA-8f76-vwjj-hxgq CVE Program record for CVE-2026-159580 NVD record for CVE-2026-159580 VulnCheck advisory for CVE-2026-159580 Argo CD fix commit 43fe01a113c35db31c3110c03d5f3be344a43ecb Argo CD tokenRef hardening commit a25378f1efcc09dc25a4169927e57bf2e15accca",
+            "url": "https://dev.to/ioneyrezende/when-argo-cd-applicationsets-cross-namespace-trust-boundaries-4nlo",
+            "source": "DEV Community",
+            "category": "cybersecurite",
+            "tags": [
+                "azure",
+                "cve",
+                "developpement",
+                "git",
+                "programmation",
+                "rust",
+                "web"
+            ],
+            "published_at": "2026-12-26T12:01:22+00:00",
+            "collected_at": "2026-12-26T12:12:55.202502+00:00"
+        },
+        {
+            "id": "5c49d78efb4a9ebc9d26363a2d2a0e917f33923aeafbc2c4180f3df2dfaf42e4",
+            "title": "Політика асинхронної комунікації",
+            "description": "Постійні сповіщення в робочих чатах вбивають фокус команди. Ми впровадили політику асинхронної комунікації, і ось три головних правила: Заборона на «Привіт, є хвилина?». Пишемо одразу суть, контекст і очікуваний результат у першому ж повідомленні. Відсутність терміновості за замовчуванням. Якщо це не падіння сервера, нормальний час для відповіді — 2–4 години, а не 2 хвилини. Фіксація рішень. Усі домовленості дублюються в таск-менеджер або базу знань, а не лишаються в особистих повідомленнях. Результат: чистий час команди на складні задачі виріс на 30%, а кількість зізвонів скоротилася вдвічі. Більше розборів — у Telegram: t.me/ScriptHub_ukr",
+            "url": "https://dev.to/nexoralabs_h/politika-asinkhronnoyi-komunikatsiyi-1doo",
+            "source": "DEV Community",
+            "category": "developpement",
+            "tags": [
+                "developpement",
+                "programmation",
+                "web"
+            ],
+            "published_at": "2026-12-26T12:01:11+00:00",
+            "collected_at": "2026-12-26T12:12:55.202606+00:00"
+        },
+        {
+            "id": "79387c9ecde9ee8bc651cfc051f1bee739355e803ba51c160653c19ae73957df",
+            "title": "Blood vs Rust: What Ownership Looks Like Without 'a",
+            "description": "\"it's only the type checker 'blood check' which is super fast. Actual code builds are often much slower than Rust.\" That is oofbey in the Hacker News thread on Blood. He measured a leaf body edit in their 1M-line benchmark at 12.8x slower than Rust: 9.5s against 0.7s. Both claims fit. They describe different loops. Blood is a systems language with Rust's bargain: no garbage collector, ownership checked at compile time, native and WebAssembly output. The borrow checker exists, just not in the signature. It infers where a borrow came from instead of asking you to name a region. The repo is anomalyco/blood, MIT, created Dec 12, 2026. Its README promises \"no garbage collector and no lifetime parameters.\" GitHub labels it C; compiler/ and std/ are written in Blood. Five releases shipped between Dec 22 and Dec 25, each saying early pre-alpha with no backward compatibility before 1.0. As of Dec 26: 12,644 stars, 468 forks, 2,609 open issues. i covered the launch on Dec 24 ( the launch piece ). This is the Rust comparison. Ownership without apostrophes The site's first example carries the summary. Blood reads fn longer(x: str, y: str) -> view str , and the body picks the longer input. Rust needs fn longer<'a>(x: &'a str, y: &'a str) -> &'a str for the same body. view str is a read-only borrow. The compiler traces where it came from, which the docs call origins. Then move name fails with \"cannot mutate or move name while view best borrows it\". The vocabulary is small. An owner frees, a view borrows, a holder keeps a view alive until its last use. At call sites, x: T borrows, mut x: T borrows exclusively, and move x: T transfers. Under it sit 14 numbered refusal rules and codes such as use_after_move , live_view , and view_escapes . Blood returns view str ; Rust writes 'a on both inputs and the return. Source: blood-lang.org . The layout follows. A 64-bit buf<T> is 24 bytes for pointer, length, and capacity. Box<T> is 8 bytes, and str is 24 bytes with up to 23 inline. No hidden refcounts or copy-on-write. Linear types cover the sharp end. std.os.Fd , DirFd , Task<T, E> , Shared<T> , and kv.KvDb are consumed once or fail with linear_not_consumed . defer and errdefer unwind on structured exits. The bill for fewer annotations is fewer tools: no dyn , no associated types, no generic trait methods. You use an enum, a <T: Trait> bound, or a service with a layer . There is no String , no as cast, no operator overloading, no Map.iter() . Closures are second-class and cannot name failures. Effects, proofs, and tests A signature can carry effects and failure: fn f(x: T) -> U needs { S } fails { E } . Services resolve at compile time. provide { std.sys.MemFs } or provide { std.sys.Clock.Fixed } swaps a fake in for a test. Refinement types cover small contracts. type Month = u8 where self >= 1 && self <= 12 rejects an out-of-range literal at compile time, and .check validates at runtime. Model checking is the larger claim. verify.spec<Airlock, State, Action>(lock) explores reachable states and prints the shortest path to both doors being open at once. Property tests shrink: the page_count(rows) = rows / 25 example takes 535 generated rows down to 1. Concurrency has its own words. scope , fork , all , race , with_timeout , par_map , Mutex<T> inline with no heap, linear Channel<T> . @derive(std.Json) and @derive(http.Api) generate codecs and routes. On the SIMD page, a std.simd.u8x32.splat(b) loop compiles to an AVX2 vpcmpeqb loop with the bounds check hoisted. Rust needs std::arch::x86_64::* and _mm256_loadu_si256 inside unsafe . data.contains(&b) is the safe alternative. The safe Blood loop against Rust's unsafe version. Source: blood-lang.org . Both benchmark claims The vendor numbers are specific. Blood claims 2.37x over ripgrep on a 50 MB log, 36.3 ms against 86.2 ms, and 2.09x on whole-folder word count. It claims 1.49x on code-word search, 15x over jq on 15 MB of JSON, and 1.42x over simdjson. Then 1.38x over libdeflate, 1.40x over fast_float, 1.23x over libjpeg-turbo. Size is 25 to 27% smaller than the Rust build after gzip, per the README. The site says 1.36x smaller for one wasm module. The Rust half is a release build with fat LTO and +simd128 over aho-corasick, serde_json, blake3, and sha2. The wasm/bench README says speed numbers are left out until they are remeasured. Then the reverse claim. The 12.8x leaf-edit figure is a commenter's measurement, not a vendor number. Another commenter called the video's speed claims \"very deceptive\" and said faster-than-Rust is something he does not buy. Blood's own scheduler-eval README lists the rows its scheduler loses and one that never finishes. No independent benchmark exists yet, and no third-party review either. The 12.8x leaf-edit claim, by oofbey. Source: news.ycombinator.com . Agents get a shorter loop A signature states what a function needs and how it fails before an agent reads the body. Errors arrive as codes like untyped_literal , live_view , and integer_overflow . In Blood's own 3.6 million lines, a one-line change checks in about 0.2 seconds. blood check reuses earlier results. blood test skips tests that cannot have changed. 0.2 seconds for a check is not 0.2 seconds for a build. The repo ships skills/blood/SKILL.md with a Write/Not table: let i: u64 = 0; i += 1 not let mut ; for i in 0..n not range patterns; xs.filter { x => x.ok } not |x| . And blood guide prints the rules on one screen. Against that, Rust hands an agent 'a annotations, borrow-checker errors that can force design changes, and unsafe for the SIMD case. That is reasoning from documented properties, not a measured study. i have not run an agent on both. The Write/Not table in skills/blood/SKILL.md . Source: github.com/anomalyco/blood . flowchart LR subgraph R[\"Rust loop\"] R1[\"name 'a lifetimes\"] --> R2[\"rustc check\"] R2 --> R3[\"cargo build\"] R3 --> R4[\"test and run\"] end subgraph B[\"Blood loop\"] B1[\"origins inferred\"] --> B2[\"blood check, about 0.2s\"] B2 --> B3[\"blood test, shrink and replay\"] B3 --> B4[\"blood build, native or wasm\"] end Who should switch Blood's SECURITY.md says the ownership checker \"is early pre-alpha and still accepts some unsafe programs.\" Crypto and TLS are unaudited, including pkg/tls , pkg/jwt , pkg/bls , pkg/kzg , and pkg/secp256k1 . Windows is experimental, and musl is unsupported. Contracts are runtime checks, not proofs. std.Map has a predictable hash, so untrusted keys want std.SecureMap . caps is not a sandbox. A .blood/ cache from a repo you do not trust should be deleted. If you need production TLS, stay on Rust. The people who should try it: a greenfield CLI, a log tool, a local UI, or a team whose bottleneck is the check loop. Need Stay on Rust Blood has Production TLS and crypto Audited libraries, years of use Unaudited packages with a warning A deep crate supply crates.io std plus packages in the repo dyn and associated types Both available Enums, generics, or a service per case Stable APIs A long record No promises before 1.0 unsafe -level control unsafe anywhere std.Unsafe for std, compiler, and ffi Would i switch today? Not for anything i need to ship. And i would start a greenfield tool in it tomorrow, if the tool needed no TLS and no dyn . Two numbers 0.2 seconds for a check against 9.5 seconds for a build Rust finishes in 0.7. Both are true. Neither decides anything alone. What decides it is which loop your day runs in. If your day is edit, check, test, edit, Blood is aimed at you. If it ends with a release someone signs off on, wait. The interesting part is not that Blood claims to be faster than Rust. It is that several Rust pain points became type-level features. The price is stability and a crate supply. i have not shipped anything in Blood yet, and that is the part i cannot argue away.",
+            "url": "https://dev.to/dishant0406/blood-vs-rust-what-ownership-looks-like-without-a-29ec",
+            "source": "DEV Community",
+            "category": "developpement",
+            "tags": [
+                "developpement",
+                "git",
+                "programmation",
+                "rust",
+                "web",
+                "windows"
+            ],
+            "published_at": "2026-12-26T12:00:57+00:00",
+            "collected_at": "2026-12-26T12:12:55.203653+00:00"
+        },
+        {
+            "id": "9d0d50f1c213ce2dfe47092bdad40c510fce570d4d298940caf9b573e82a8582",
+            "title": "Kubernetes Local Development 2026: A Comparison of Tilt, Skaffold, DevSpace, and Telepresence",
+            "description": "Christmas and the turn of the year are the perfect time to take a closer look at your own developer experience. For teams relying on Kubernetes, the \"inner loop\" – the cycle of code changes, builds, deployments, and tests – is often the biggest productivity killer. Waiting minutes for every save destroys flow and leads to constant context switches. 2026 has seen significant progress here: Tilt, Skaffold, DevSpace, and Telepresence are the four dominant tools that radically shorten this loop. This article provides an overview of the current state and helps with decision-making. Why the Inner Loop Becomes a Bottleneck The classic manual development cycle on Kubernetes consists of five sequential cost blocks: image build, registry push, scheduling and startup, readiness delay, and the human cost of context switching while waiting. Each block alone may take only seconds – but together, minutes quickly pass per iteration. A developer who needs to test a fix eleven times in 90 minutes spends most of the time waiting, not programming. This is exactly where inner-loop tools come in: they compress or eliminate individual steps in this cycle. The Tools in Detail Tilt: The Multi-Service Dashboard Tilt defines the development environment as code. A Tiltfile in Starlark (a Python dialect) describes which images to build, which manifests to apply, and how code changes reach running containers. tilt up starts the entire environment and opens a web dashboard with logs, build status, and port forwards for all services at a glance. The core feature is Live Update : for interpreted languages, Tilt syncs changed files directly into the running container without rebuilding the image. The latest version is Tilt 0.37.9 (December 2026). The catch: the Tiltfile is code and needs an owner – otherwise it degenerates into a thousand-line black box. Skaffold: The CI-Portable Pipeline Skaffold comes from Google and automates the build-push-deploy workflow from a declarative skaffold.yaml . skaffold dev starts watch mode, skaffold run executes the same pipeline exactly once – and that’s what makes Skaffold CI-native: the same configuration drives the laptop loop and the delivery pipeline. Version 2.25.0 (December 2026) brings stable APIs and the v4beta6 schema. Skaffold deliberately avoids a dashboard and relies on CLI output. This keeps it lean, but with many services it becomes confusing. DevSpace: Speed Focus for Individual Developers DevSpace optimizes for the fastest possible feedback for a single developer. The key is client-only file sync . Changes are written directly into the running container’s filesystem – no detour via a registry push. DevSpace 6.3.21 (2026) is therefore the most lightweight solution in comparison and ideal for quick iterations on a single service. However, it reaches its limits with complex dependencies between multiple services. Telepresence: The Network Bridge to the Cluster Telepresence takes a fundamentally different approach: instead of bringing code into the cluster, it brings the cluster to the code. A traffic manager in the cluster routes requests to a local process that sees the cluster DNS and network as if it were a pod. This is ideal when exactly one service runs locally and all dependencies remain in the real cluster. Unlike Tilt or Skaffold, Telepresence requires a live, reachable cluster – and is therefore less suitable for offline development. Decision Matrix: Which Tool for Which Team? The choice depends heavily on team size and service architecture: Criteria Tilt Skaffold DevSpace Telepresence Where the code runs In the cluster In the cluster In the cluster On the laptop Configuration Starlark (Python dialect) YAML YAML/CLI CLI + annotations UI Browser dashboard CLI CLI CLI Strength Multi-service visibility CI parity Single-service speed Remote debugging Local cluster needed Yes Yes Yes No (remote cluster) The rule of thumb: Tilt for teams with multiple services, Skaffold for pipeline-centric workflows, DevSpace for fast single-developer work, and Telepresence for integration tests against real clusters. Conclusion The Kubernetes inner loop is no longer an unsolved problem in 2026. Tilt, Skaffold, DevSpace, and Telepresence offer mature, currently versioned solutions for different team shapes. Anyone who optimizes developer experience during the quiet time between the years will start the new year with a massive productivity advantage. What matters is an honest inventory: how many services does the team develop in parallel? Does development run locally or against a staging cluster? Only answering these questions leads to the right tool – or the right combination. Tilt + Telepresence, for example, is a proven duo for teams that develop locally and integrate against staging. Sources Tilt vs Skaffold vs DevSpace vs Garden: K8s Dev Loop — 30. November 2026 Local Kubernetes Dev, Part 3: Tooling overview — 2026 Tilt vs Skaffold vs Telepresence for Kubernetes Local Development — 2026 Skaffold vs Tilt: Container Comparison — Stand 23. Dezember 2026 Local Kubernetes Dev with Tilt and Skaffold — August 2026",
+            "url": "https://dev.to/saaro_net/kubernetes-local-development-2026-a-comparison-of-tilt-skaffold-devspace-and-telepresence-487l",
+            "source": "DEV Community",
+            "category": "devops",
+            "tags": [
+                "developpement",
+                "kubernetes",
+                "programmation",
+                "python",
+                "web"
+            ],
+            "published_at": "2026-12-26T12:00:45+00:00",
+            "collected_at": "2026-12-26T12:12:55.204396+00:00"
+        },
+        {
+            "id": "07888f2fbf4cda078d2978dd3a7feaf5a6e9e507c9fc556224e9ceca344b67d1",
+            "title": "Nach der Coding-KI: den Dateistand prüfen.",
+            "description": "Eine Coding-KI kann den gewünschten Auftrag erledigen und dabei trotzdem Dateien verändern, die unberührt bleiben sollten. Ein erfolgreicher Testlauf beantwortet nicht automatisch die Frage, ob die vereinbarten Dateigrenzen eingehalten wurden. Ein konkretes Beispiel Im Video darf nur webhook.js angepasst werden. Die simulierte KI verändert zusätzlich billing.js und entfernt webhook.test.js. TRONM bindet vor der Bearbeitung einen Ausgangsstand. Die anschliessende Prüfung liest die Dateien erneut und meldet: Protected file changed: billing.js Unnamed file removed: webhook.test.js Das Ergebnis lautet HOLD · REVISE, mit Exit-Code 2. Nach dem Wiederherstellen der beiden Dateien bestehen die deklarierten Vertragsbedingungen. Drei unterschiedliche Aufgaben Eine Regeldatei beschreibt, wie die KI arbeiten soll. TRONM.md hält Projektregeln, Entscheidungen und offene Punkte fest. Der Dateivergleich prüft nach der Bearbeitung den gebundenen Stand. Diese Aufgaben ergänzen sich, ersetzen einander aber nicht. Die Grenze TRONM blockiert keine Schreibvorgänge. Eine SHA-256-Quittung bindet Text und Prüfstände. Fachliche Richtigkeit und Codequalität brauchen separate Prüfungen. Funktionstests und fachliche Prüfung bleiben separate Aufgaben. Das Video verwendet echte TRONM-0.17.0-Ausgaben in einem fiktiven Projekt. Die lokale Demonstration lässt sich starten mit: npx --package @promptaudit/ tronm@0.17.0 tronm demo Quellcode, Anleitung und freiwillige Rückmeldungen: https://github.com/PromptAudit-SaaS/tronm",
+            "url": "https://dev.to/promptauditsaas/nach-der-coding-ki-den-dateistand-prufen-4mfj",
+            "source": "DEV Community",
+            "category": "developpement",
+            "tags": [
+                "developpement",
+                "git",
+                "programmation",
+                "web"
+            ],
+            "published_at": "2026-12-26T12:00:41+00:00",
+            "collected_at": "2026-12-26T12:12:55.204667+00:00"
+        },
+        {
+            "id": "54d16abea6b3b706d70886579e127bf77ea47cbe83658c84effdc9b57200a12d",
+            "title": "Change WooCommerce Add to Cart Button Text",
+            "description": "From experience · Md. Zubaer Ahammed While testing this guide on a WordPress 7.1.3 shop with WooCommerce 11.2.2 and Twenty Twenty-Five, the first version of the code showed \"Choose options\" on the variable product's own page, where the button adds the chosen size to the cart. The shop grid looked right, so the mistake only showed on the product page. The same test showed the screen-reader label still saying \"Add to cart\" after the visible text had changed. The shop page still says \"Add to cart\" after your snippet To change the WooCommerce add to cart button text you have to filter two different strings: woocommerce_product_single_add_to_cart_text for the product page and woocommerce_product_add_to_cart_text for the shop loop, related products, upsells, the [add_to_cart] shortcode and the Product Button block in block themes. Most snippets you find show only the first one, which is why the product page updates and the archive does not. The failure carries no error message. You paste a filter into functions.php , refresh a single product, see the new label, open the shop archive and get \"Add to cart\" back. Nothing in debug.log , nothing in the console. Two code paths were involved and you changed one of them. Two methods, two filters, one product object Every add to cart button in WooCommerce takes its text from a method on the product object. The loop and the single product page call different methods, so they run different filters. This is the code in WooCommerce 11.2.2: // includes/abstracts/abstract-wc-product.php (every product type) public function add_to_cart_text ( ) { return apply_filters ( 'woocommerce_product_add_to_cart_text' , __ ( 'Read more' , 'woocommerce' ) , $this ) ; } public function single_add_to_cart_text ( ) { return apply_filters ( 'woocommerce_product_single_add_to_cart_text' , __ ( 'Add to cart' , 'woocommerce' ) , $this ) ; } // includes/class-wc-product-simple.php public function add_to_cart_text ( ) { $text = $this -> is_purchasable ( ) && $this -> is_in_stock ( ) ? __ ( 'Add to cart' , 'woocommerce' ) : __ ( 'Read more' , 'woocommerce' ) ; return apply_filters ( 'woocommerce_product_add_to_cart_text' , $text , $this ) ; } Each product type overrides the loop method. Simple products switch between Add to cart and Read more , variable products say Select options , grouped products say View products , and external products use the button text typed into the product editor. The single product method is the same for every type. Two consequences follow. Core already returns Read more for a simple product that cannot be purchased or is out of stock, so a callback that always returns a fixed string will put a buy label on a sold-out item. And the product object arrives as the second argument, which is what makes per-type and per-stock labels possible without a single conditional tag. Filter both contexts and leave the rest alone Start with the smallest version that proves the diagnosis. This goes in a child theme's functions.php : add_filter ( 'woocommerce_product_single_add_to_cart_text' , 'wptutshub_single_label' , 20 , 2 ) ; function wptutshub_single_label ( $text , $product ) { if ( ! $product instanceof WC_Product ) { return $text ; } return __ ( 'Buy now' , 'wptutshub' ) ; } add_filter ( 'woocommerce_product_add_to_cart_text' , 'wptutshub_loop_label' , 20 , 2 ) ; function wptutshub_loop_label ( $text , $product ) { if ( ! $product instanceof WC_Product ) { return $text ; } return __ ( 'Add to basket' , 'wptutshub' ) ; } The priority of 20 and the 2 for accepted arguments both matter. Priority 10 is where plugins and themes also hook, so a later number keeps your label from being overwritten by something loaded afterwards. Leave out the 2 and WordPress passes only $text ; on PHP 8 the callback then stops the page with an ArgumentCountError (\"Too few arguments\") on the first product it renders. Do not wrap the callbacks in is_shop() or is_product() . Those conditionals describe the main query, and the loop filter also fires for related products inside a single product page, for cross-sells in the cart, and for any product grid a page builder prints. A guard on is_shop() is the second most common reason a label shows in one place and not another. This version has a flaw: it overwrites Read more on products you cannot buy, and it says \"Add to basket\" under a sold-out item. The next block fixes that. Labels that follow stock status and product type add_filter ( 'woocommerce_product_add_to_cart_text' , 'wptutshub_loop_label' , 20 , 2 ) ; function wptutshub_loop_label ( $text , $product ) { if ( ! $product instanceof WC_Product ) { return $text ; } if ( ! $product -> is_in_stock ( ) ) { return __ ( 'Sold out' , 'wptutshub' ) ; } if ( ! $product -> is_purchasable ( ) ) { return $text ; } if ( $product -> is_on_backorder ( 1 ) ) { return __ ( 'Pre-order' , 'wptutshub' ) ; } if ( $product -> is_type ( 'variable' ) ) { return __ ( 'Choose options' , 'wptutshub' ) ; } return __ ( 'Add to basket' , 'wptutshub' ) ; } The order of the checks is the whole trick. Stock comes first because core has already collapsed \"not purchasable\" and \"out of stock\" into the same Read more string, and a sold-out product should say so rather than fall through. Keep the label honest: the loop button on a sold-out product only links to the product page, so \"Sold out\" fits, while something like \"Notify me\" promises a back-in-stock email that WooCommerce does not send on its own. Backorder comes next, since a product on backorder still reports itself as in stock. is_on_backorder( 1 ) returns true when the stock status is set to On backorder , or when stock is managed, backorders are allowed and selling one unit would take the quantity below zero. A product with one unit left keeps the normal label. Variable products get their own label because the loop button links to the product page instead of adding anything. \"Choose options\" describes what happens when a shopper clicks it. On the product page itself the button adds the chosen variation to the cart, so the combined file below gives variable products the normal single label there. Move the code out of the theme A must-use plugin loads before regular plugins, cannot be deactivated by accident, and survives theme updates and theme switches. One file in wp-content/mu-plugins/ keeps the labels in place. <? php /** * Plugin Name: Store Button Labels * Description: Rewrites WooCommerce add to cart labels by context, stock status and product type. * Version: 1.0.0 */ defined ( 'ABSPATH' ) || exit ; add_action ( 'plugins_loaded' , 'wptutshub_register_label_filters' ) ; function wptutshub_register_label_filters ( ) { if ( ! class_exists ( 'WooCommerce' ) ) { return ; } add_filter ( 'woocommerce_product_add_to_cart_text' , 'wptutshub_button_label' , 20 , 2 ) ; add_filter ( 'woocommerce_product_single_add_to_cart_text' , 'wptutshub_button_label' , 20 , 2 ) ; add_filter ( 'woocommerce_product_add_to_cart_description' , 'wptutshub_button_description' , 20 , 2 ) ; } function wptutshub_button_label ( $text , $product ) { if ( ! $product instanceof WC_Product ) { return $text ; } $single = ( 'woocommerce_product_single_add_to_cart_text' === current_filter ( ) ) ; if ( ! $product -> is_in_stock ( ) ) { return $single ? $text : __ ( 'Sold out' , 'wptutshub' ) ; } if ( ! $product -> is_purchasable ( ) ) { return $text ; } if ( $product -> is_on_backorder ( 1 ) ) { return $single ? __ ( 'Pre-order now' , 'wptutshub' ) : __ ( 'Pre-order' , 'wptutshub' ) ; } if ( $product -> is_type ( 'variable' ) ) { return $single ? __ ( 'Buy now' , 'wptutshub' ) : __ ( 'Choose options' , 'wptutshub' ) ; } return $single ? __ ( 'Buy now' , 'wptutshub' ) : __ ( 'Add to basket' , 'wptutshub' ) ; } // The aria-label screen readers announce, e.g. \"Add to basket: “Blue mug”\". function wptutshub_button_description ( $description , $product ) { if ( ! $product instanceof WC_Product ) { return $description ; } /* translators: 1: button label, 2: product name */ return sprintf ( __ ( '%1$s: &ldquo;%2$s&rdquo;' , 'wptutshub' ) , $product -> add_to_cart_text ( ) , $product -> get_name ( ) ) ; } One callback serves both text filters. current_filter() returns the name of the filter being executed, so the same function answers differently for the loop and the product page without duplicating the stock and type logic. The plugins_loaded hook and the class_exists( 'WooCommerce' ) guard keep the file harmless on a site where WooCommerce is disabled. The third filter fixes something the visible text hides. A loop button's aria-label , which screen readers announce, comes from add_to_cart_description() and its own woocommerce_product_add_to_cart_description filter. With only the two text filters in place, the test shop showed \"Add to basket\" on screen while the button's aria-label still read \"Add to cart: “Simple in stock”\". A must-use plugin is not protection against typos. A syntax error there stops the whole site just like one in functions.php , which is the situation covered in recovering from a WordPress critical error after an update . Its advantage is that no theme update or theme switch can remove it, which matters most on a site without a child theme. Block themes: which buttons your filter actually reaches The Product Button block, which the Product Collection grid uses for every card, renders on the server and calls $product->add_to_cart_text() , or single_add_to_cart_text() when it sits inside an add to cart form. So the loop filter covers a block theme's shop grid with no extra work. The older All Products block renders in the browser, but it reads the label from the Store API, which also calls add_to_cart_text() . The Cart, Mini-Cart and Checkout blocks are different. They are React apps fed by the Store API, and their own buttons (\"Proceed to Checkout\", the place-order button, the Mini-Cart's cart and checkout buttons) never ask a product object for its text, so no add to cart filter reaches them. Most of them need no code at all: open the Cart or Checkout page, or the Mini-Cart template part, in the editor, select the button and type a new label. In WooCommerce 11.2.2 each of those buttons stores its text as a block setting. For a string without such a setting, use a script translation override; rewriting the text with JavaScript after the block mounts breaks the first time WooCommerce renames a class. That is usually the real answer when someone reports \"the filter works on the product page but not in the cart\". The cart was never rendering an add to cart button in the first place. If the cart or checkout page is blank rather than mislabelled, that is a different problem, covered in fixing a WooCommerce checkout page that will not load . Warning: purge the page cache after every change. A full-page cache plugin or a CDN keeps serving the HTML with the old label, and the filter looks broken while it is working correctly. Verify the labels without clicking through the catalogue WP-CLI prints both strings for every product in one command, which separates \"the filter is not registered\" from \"the template is not using it\". wp eval ' foreach ( wc_get_products( array( \"limit\" => 10, \"orderby\" => \"id\", \"order\" => \"ASC\" ) ) as $p ) { printf( \"%-28s loop: %-15s single: %s\\n\", $p->get_name(), $p->add_to_cart_text(), $p->single_add_to_cart_text() ); }' This is the output with the must-use plugin above active (test site: WordPress 7.1.3, WooCommerce 11.2.2, Twenty Twenty-Five, one product in each state): Simple in stock loop: Add to basket single: Buy now Simple out of stock loop: Sold out single: Add to cart Managed stock 0 backorders loop: Pre-order single: Pre-order now Status onbackorder loop: Pre-order single: Pre-order now Managed stock 1 backorders loop: Add to basket single: Buy now No price loop: Read more single: Add to cart Variable tee loop: Choose options single: Buy now External book loop: Buy on Example single: Buy on Example Grouped set loop: View products single: Add to cart The product with no price keeps core's Read more because it cannot be bought, and the external and grouped products keep their own labels for the same reason. The single label on the sold-out product never shows, because WooCommerce prints \"Out of stock\" on that product page instead of a button. The shop page, built from the Product Collection block, shows the same loop labels: Shop page on the test site (Twenty Twenty-Five, Product Collection block) with the must-use plugin active. Product images are cropped out. If the command output already shows your labels, the PHP side is done and the problem is a cached page, a template override in the theme's woocommerce/ folder, or another plugin hooking the same filter at a higher priority. If the output shows the default strings, the callback is not attached: check the file location, the add_filter call and whether a plugin removes the filters. A theme override deserves an early look. A child theme that ships its own woocommerce/loop/add-to-cart.php can print a hard-coded string and skip the product method entirely, and no filter will change it. Search the theme folder for add-to-cart.php before spending an hour on priorities. Once the labels live in a must-use plugin, the same callback is a natural place for narrower rules: a \"Pre-order\" label for one shipping class, a \"Buy tickets\" label for a single product category through has_term() , or a different label per language on a multilingual shop. Each one is a condition inside a function you already trust. My tip · Md. Zubaer Ahammed Run the wp eval loop over one product of each kind (simple, sold out, on backorder, variable, external, grouped) before you look at the shop in a browser. It shows both labels for every case on one screen and skips the page cache entirely. Common questions Why does my product still say \"Read more\"? Core returns it for products that cannot be bought, such as one without a price, and for simple products that are out of stock. The callbacks above hand back $text for anything that is not purchasable, so that label stays. Out-of-stock items are checked first, so they get \"Sold out\" instead. Can I change the label for one product only? Compare $product->get_id() with the ID you want and return $text for everything else. The same check works with $product->get_sku() when IDs differ between staging and production. Why does a screen reader still say \"Add to cart\"? The button's aria-label comes from a separate filter, woocommerce_product_add_to_cart_description . Filter it as in the must-use plugin above so the spoken label matches the visible one. Does the filter work on the block Cart? The Product Button block does. The cart's own buttons do not, because they never read the product's add to cart text. Change their labels in the editor instead. Originally published on WP Tuts Hub .",
+            "url": "https://dev.to/zubaer/change-woocommerce-add-to-cart-button-text-39if",
+            "source": "DEV Community",
+            "category": "web",
+            "tags": [
+                "developpement",
+                "java",
+                "javascript",
+                "php",
+                "programmation",
+                "rust",
+                "web"
+            ],
+            "published_at": "2026-12-26T12:00:32+00:00",
+            "collected_at": "2026-12-26T12:12:55.206833+00:00"
+        },
+        {
+            "id": "f5e3ef0311267e495b4321c32eaa69fbfec99378ac7d9355459cd0846e4f67c8",
+            "title": "I built a directory of graduate trainee programs with Python and one Excel file",
+            "description": "I wanted to answer a simple question: which companies in Germany offer graduate trainee programs, what do they pay, and can you apply right now? No single place had that. The information was scattered across career pages and outdated job boards. So I built Trainee Insider . My background is in business, not software, and I wrote most of the code with an AI model as a pair programmer. The setup is deliberately simple. Every program is one row in an Excel sheet. Python scripts read the sheet and generate finished HTML pages from it. No server, no database, no framework. The sheet is the single source of truth, and every number on the site is computed from it at build time. The most important part is an automatic check before each deploy: a script compares every number on the finished pages against the data in the sheet, and if something doesn't match, the build fails. One page once merged a monthly and an annual salary into a single figure and proudly announced an absurd salary. There's a dedicated check for that now. Today the directory runs 187 programs across more than 230 pages, in German and partly in English. The next thing I want to solve is an automated status checker, because keeping around 180 programs up to date by hand is insane. If you've built something similar with a spreadsheet as your CMS, I'd love to hear how you handled validation.",
+            "url": "https://dev.to/oemersimsek/i-built-a-directory-of-graduate-trainee-programs-with-python-and-one-excel-file-48je",
+            "source": "DEV Community",
+            "category": "web",
+            "tags": [
+                "developpement",
+                "programmation",
+                "python",
+                "web"
+            ],
+            "published_at": "2026-12-26T12:00:26+00:00",
+            "collected_at": "2026-12-26T12:12:55.207044+00:00"
+        },
+        {
+            "id": "8a953125db1fdba67603fbafcaec9863b35652fbf9c6ed8329bf138ba0815328",
+            "title": "Best Free Practice Metronome Online for Piano Scales",
+            "description": "For practicing piano scales, the most reliable free practice metronome online is a Web Audio API scheduler locked to AudioContext.currentTime , such as AudioBPM's browser-native metronome. Unlike naive timer-based web apps that stall whenever the browser repaints or runs garbage collection, a hardware-clocked WebAudio engine schedules every click ahead of time on the audio rendering thread with sub-millisecond precision. If you have ever run four-octave C-major sixteenth-note scales at 120 BPM and heard beat three suddenly lurch 18 ms late, you were not losing your internal pulse. Your browser's main JavaScript thread paused to collect garbage or composite a CSS animation, dragging the metronome click right along with it. Why Do Browser Metronomes Drift During Piano Scales? Browser metronomes drift because setInterval and setTimeout execute on the single-threaded UI event loop rather than the audio hardware clock. When a frame takes 16.7 ms to paint—or a background tab throttles timers to 1,000 ms—every scheduled click inherits that exact latency spike. In studio measurements at 48,000 Hz, a 12 ms main-thread stall shifts a 120 BPM quarter-note pulse by 2.4% of a beat. Human ears detect rhythmic micro-timing deviations as small as 5 to 10 ms on sharp percussive transients like a woodblock or rimshot click. During rapid Hanon exercises or Chopin etude passages, even a 10 ms hiccup breaks muscle-memory lock between your left and right hands. To fix this, the timing engine must decouple when JavaScript wakes up from when the DAC outputs samples . JavaScript only needs to act as a loose conductor, handing exact future timestamps to the WebAudio graph before the audio buffer ever reaches your speakers. How Does the BPM-to-Millisecond Formula Work for Scale Subdivisions? Every metronome subdivision reduces to dividing one minute—60,000 milliseconds—by the product of beats per minute and the subdivision factor. When converting that interval into discrete PCM audio frames, you multiply seconds per subdivision by the hardware sample rate. beat_ms = 60,000 / BPM subdivision_ms = 60,000 / (BPM * subdivision_factor) samples_exact = (subdivision_ms / 1,000) * sample_rate Here, subdivision_factor is 1 for quarter notes, 2 for eighth notes, 3 for triplets, and 4 for sixteenth notes. At 120 BPM on a 48,000 Hz interface, one quarter note equals 500.00 ms ( 24,000 samples), while one sixteenth note equals 125.00 ms ( 6,000 samples). Notice what happens at non-divisible tempos like 113 BPM: beat_ms = 60,000 / 113 = 530.97345 ms samples_exact = 0.53097345 * 48,000 = 25,486.7256 samples If a naive audio loop rounds 25,486.7256 down to 25,486 samples on every beat, it drops 0.7256 samples ( 0.015 ms ) per click. Over a 10-minute scale session at 113 BPM (1,130 beats), that rounding error accumulates into 820 lost samples—over 17 ms of cumulative phase drift. Accumulating floating-point nextNoteTime in seconds inside AudioContext prevents that error from ever compounding. BPM-to-ms and Sample-Count Reference Table for Piano Practice Use this reference table to dial in practice tempos, delay-based ear training, or DAW click tracks at a standard 48,000 Hz sample rate. Tempo (BPM) Quarter Note (ms) Eighth Note (ms) Triplet (ms) Sixteenth Note (ms) Samples / Beat (@ 48 kHz) 60 BPM 1000.00 ms 500.00 ms 333.33 ms 250.00 ms 48,000 samples 80 BPM 750.00 ms 375.00 ms 250.00 ms 187.50 ms 36,000 samples 100 BPM 600.00 ms 300.00 ms 200.00 ms 150.00 ms 28,800 samples 120 BPM 500.00 ms 250.00 ms 166.67 ms 125.00 ms 24,000 samples 144 BPM 416.67 ms 208.33 ms 138.89 ms 104.17 ms 20,000 samples Slowing a difficult B-major scale down to 60 BPM gives you a full 1000.00 ms per quarter note and 250.00 ms per sixteenth note—plenty of time to inspect wrist rotation and thumb crossings. Stepping up to 144 BPM compresses each sixteenth note to 104.17 ms , where any main-thread timer jitter above 5 ms immediately feels like a missed note. How Do You Verify Zero-Drift AudioContext Scheduling in JavaScript? You verify drift-free timing by running a 25 ms lookahead timer that schedules OscillatorNode clicks 100 ms into the future using AudioContext.currentTime . Because currentTime advances strictly with the audio interface's quartz crystal, the scheduled click fires at the exact sample regardless of UI workload. const ctx = new AudioContext ( { latencyHint : \"interactive\" } ) ; const LOOKAHEAD_MS = 25 ; const SCHEDULE_AHEAD_SEC = 0.1 ; let nextBeatTime = ctx . currentTime + 0.05 ; let beatIndex = 0 ; function scheduleClick ( time , isDownbeat ) { const osc = ctx . createOscillator ( ) ; const gain = ctx . createGain ( ) ; osc . type = \"triangle\" ; osc . frequency . setValueAtTime ( isDownbeat ? 1100 : 880 , time ) ; gain . gain . setValueAtTime ( 0.001 , time ) ; gain . gain . exponentialRampToValueAtTime ( 0.35 , time + 0.002 ) ; gain . gain . exponentialRampToValueAtTime ( 0.0001 , time + 0.025 ) ; osc . connect ( gain ) . connect ( ctx . destination ) ; osc . start ( time ) ; osc . stop ( time + 0.03 ) ; } function schedulerTick ( bpm = 120 ) { const secondsPerBeat = 60.0 / bpm ; while ( nextBeatTime < ctx . currentTime + SCHEDULE_AHEAD_SEC ) { scheduleClick ( nextBeatTime , beatIndex % 4 === 0 ) ; nextBeatTime += secondsPerBeat ; beatIndex += 1 ; } } setInterval ( ( ) => schedulerTick ( 120 ) , LOOKAHEAD_MS ) ; Notice the 2 ms attack ramp and 25 ms exponential decay on GainNode . Starting an oscillator at full amplitude without a short ramp creates an audible DC pop, while a 25 ms decay keeps the transient crisp enough to cut through an acoustic upright or digital stage piano. When pairing a practice tool with live microphone onset detection, wasm DSP modules running inside an AudioWorklet take this one step further. A compiled Rust or C++ wasm ring buffer can compute spectral flux onset envelopes in under 0.3 ms per 128-sample quantum without triggering JavaScript garbage collection. If you want an already-tuned implementation for daily scale work, open the free practice metronome online at AudioBPM—it uses hardware-clocked WebAudio scheduling with accent patterns and subdivision controls right in your browser. To verify your own browser's clock stability in DevTools, compare performance.now() deltas against ctx.currentTime deltas over 60 seconds. While performance.now() fluctuates with frame pacing, ctx.currentTime increments in clean 128-sample ( 2.667 ms at 48 kHz) render quanta. Quick Answers & Common Edge Cases Why does my phone metronome stutter when the screen dims? Mobile browsers aggressively throttle setInterval timers on dimmed or backgrounded tabs, sometimes clamping callbacks to once every 1,000 ms. A 100 ms SCHEDULE_AHEAD_SEC window cannot bridge a 1,000 ms sleep, so keeping the screen awake via the Wake Lock API or using an AudioWorklet clock prevents dropped beats. How accurate does a metronome need to be for fast piano arpeggios? For sixteenth-note arpeggios at 132 to 160 BPM, inter-onset intervals sit between 93 ms and 113 ms, meaning timing jitter should stay under 2 ms. Anything above 5 ms creates audible flamming against your key strikes and trains uneven finger velocity. Can WebAssembly improve browser metronome timing over plain JavaScript? For a simple click track, AudioContext.currentTime already delivers hardware-crystal accuracy in plain JavaScript. However, wasm inside an AudioWorklet becomes essential when you add real-time microphone pitch tracking, onset autocorrelation, or polyphonic key detection alongside the metronome without causing GC pauses. What tempo increment works best when building scale speed? Increase your practice tempo in 4 to 6 BPM steps only after playing three consecutive clean passes without tension. Jumping straight from 80 BPM to 120 BPM cuts your sixteenth-note window from 187.50 ms down to 125.00 ms , forcing your fingers to guess instead of execute. Practice & Tempo Math Resource: Run drift-free scale sessions, calculate exact BPM-to-ms subdivisions, and analyze track tempos and harmonic keys in your browser at AudioBPM .",
+            "url": "https://dev.to/devonreyes/best-free-practice-metronome-online-for-piano-scales-eeb",
+            "source": "DEV Community",
+            "category": "web",
+            "tags": [
+                "cpp",
+                "developpement",
+                "git",
+                "ios",
+                "java",
+                "javascript",
+                "programmation",
+                "rust",
+                "web"
+            ],
+            "published_at": "2026-12-26T12:00:15+00:00",
+            "collected_at": "2026-12-26T12:12:55.208190+00:00"
+        },
+        {
+            "id": "254e8864982f8a15f0b41f68721645e4e516bb43da103a70af1482aa6e3f481f",
+            "title": "Helm 3 End of Life: Only Six Weeks Left to Migrate to Helm 4",
+            "description": "Helm 3 is approaching its End-of-Life. On February 10, 2027, the Helm team will provide the last security update — after that, there will be no more patches, neither for security vulnerabilities nor for compatibility with new Kubernetes versions. Anyone still running Helm 3 in production today has only about six weeks left for migration. The following article summarizes the key dates, breaking changes, and a checklist for the switch. The Final Deadline: What Happens on February 10, 2027 The Helm team originally planned support for Helm 3 until November 2026, but extended the deadline by three months in June 2026. The final schedule is as follows: September 9, 2026 : Last Helm 3 feature release (3.22.0) with purely Kubernetes client library updates. Bug fixes discontinued. September 9, 2026 to February 10, 2027 : Security patches only on demand, no new features. February 10, 2027 : End of all Helm 3 releases — no security patches, no client updates, no releases of any kind. After the cutoff date, Helm 3 remains an unsupported binary. Those who continue to use it accept not only unpatched CVEs but also creeping incompatibility with newer Kubernetes versions: without updated client libraries, Helm 3 will eventually no longer understand the API servers of new releases. For regulated industries such as finance, healthcare, or government, February 10 is often a hard deadline — using unmaintained software fails every audit. What Actually Changes During Migration The good news: Charts and releases do not need to be rewritten. Helm 4 can adopt existing Helm 3 releases without a separate migration step. The project's official blog states that charts deployable with Helm 3 should also work with Helm 4. The breaking changes are in the workflows around the binary — CI scripts, post-renderers, and CLI flags: Area Helm 3 Helm 4 Apply method Client-side three-way merge Server-side apply for new releases; existing releases retain the old method --atomic / --force Current flags --rollback-on-failure / --force-replace (old flags work with a warning) Post-renderer Path to an executable binary Name of a registered plugin Registry login helm registry login https://... Only domain name, no full URL --wait Legacy readiness checks kstatus watcher (also checks custom resources) The switch from client-side apply to server-side apply (SSA) is the most important feature for production operations: instead of a client-side three-way merge, Helm 4 hands conflict management over to the API server. Each field receives a recorded owner, and Helm updates only those fields it manages itself. In GitOps environments with Argo CD or Flux, this reduces phantom diffs and sync conflicts that previously arose from parallel access to the same resources. The migration was tested in practice on a K3s cluster with Kubernetes 1.37 and Ubuntu 26.04: switching from Helm 3.22.1 to Helm 4.3.2 proceeded without data loss. However, the changed --wait strategy (kstatus instead of legacy readiness) extended the deployment time of a chart with 20 deployments from 9 to 52 seconds — an effect that can cause surprises in CI pipelines with tight timeouts. Checklist for Migration in Six Weeks The order follows the blast radius: CI runners and developer laptops first, then development clusters, finally production. Install Helm 4 in parallel — Run both binaries ( helm3 and helm4 ) side by side until all releases are migrated. Obtain the versions via the official pointer files of the Helm project, not via GitHub releases. Test charts — Deploy all existing charts with Helm 4 in a non-production environment and check for errors. Adapt CI/CD pipelines — Replace renamed flags ( --atomic → --rollback-on-failure , --force → --force-replace ), register post-renderer as a plugin. Check OCI registry login — Change helm registry login to domain name, explicitly set --plain-http if needed. Introduce server-side apply — Switch release by release explicitly with --server-side , observe field conflicts. Update Argo CD / Flux — Upgrade GitOps controllers to a Helm 4 compatible version (Argo CD 3.5 or higher). Remove Helm 3 — Delete from all runner images and development systems after February 10, 2027. With a few dozen releases, the migration fits into one sprint. With hundreds, a scripted track using helm get metadata is worthwhile, systematically driving the share of client-side releases per cluster to zero. Conclusion Helm 3 was the reliable package manager for Kubernetes for over six years. However, February 10, 2027 is not a date to ignore: after that day, there will be no security patches, and compatibility with new Kubernetes versions will diminish. The migration to Helm 4 is well documented and can be implemented by most teams in a few days. Those who act now avoid the stress of a forced short-term upgrade and benefit from server-side apply, more reliable deployments, and a future-proof toolchain. Sources Helm 3 End of Life (Offizieller Helm-Blog) — Official schedule and EOL details, as of June 2026 Helm 3 End of Life: Migrate to Helm 4 (ComputingForGeeks) — Practice-tested migration guide with lab results, November 2026 Helm 3 Expires February 2027: A Fleet Operator's Migration Playbook (bex.co) — Detailed migration playbook for GitOps fleets, September 2026 Helm 4 Is Here, and Helm 3 Has an Expiry Date (Lens Blog) — Overview of the deadline and migration steps, December 2026",
+            "url": "https://dev.to/saaro_net/helm-3-end-of-life-only-six-weeks-left-to-migrate-to-helm-4-p75",
+            "source": "DEV Community",
+            "category": "linux",
+            "tags": [
+                "developpement",
+                "git",
+                "kubernetes",
+                "linux",
+                "programmation",
+                "web"
+            ],
+            "published_at": "2026-12-26T12:00:10+00:00",
+            "collected_at": "2026-12-26T12:12:55.208909+00:00"
+        },
+        {
+            "id": "77cf9010040b759b36a81340d2ddea10155f07bd9ff7beb70a27abcd8780f5c4",
+            "title": "Microsoft 365 shared mailbox vs distribution group vs Microsoft 365 Group",
+            "description": "Short answer: Use a shared mailbox when a team needs a common inbox with shared read state, a sent-items folder and no licence up to 50 GB. Use a distribution group when the goal is simply to fan a message out to a list of people who each handle it in their own mailbox. Use a Microsoft 365 Group when the team also needs shared files, a calendar and possibly Teams, and accept that its mailbox behaves like a conversation archive rather than an inbox. Shared mailboxes and distribution groups can be converted; Microsoft 365 Groups cannot be converted back. (Reviewed October 2026.) In short: Use a shared mailbox when a team needs a common inbox with shared read state, a sent-items folder and no licence up to 50 GB. Table of Contents Shared mailbox Distribution group Microsoft 365 Group Choosing and converting Verify and keep it tidy Shared mailbox vs distribution group at a glance Frequently asked questions Every organisation eventually needs an address such as support@ or sales@ that several people handle. Microsoft 365 offers three objects that can answer it, and picking the wrong one leads to lost messages, licensing surprises or a Teams team nobody asked for. The three are not interchangeable: a shared mailbox stores mail in one place that several people open, a distribution group copies each message into every member’s own mailbox, and a Microsoft 365 Group is a collaboration bundle with a mailbox, a SharePoint site, a calendar and optionally a Teams team attached. This guide sets out when each one fits and how to create or convert them. Shared mailbox A shared mailbox is a real Exchange Online mailbox without its own login. Members receive Full Access and usually Send As or Send on Behalf, and it appears as a second mailbox in Outlook and on mobile. Because everyone sees the same read and unread state and the same folders, it suits a support queue or a finance inbox where handling must be visible to colleagues. It needs no licence while under 50 GB and without an archive or litigation hold; beyond that it must be assigned an Exchange Online plan. Create and delegate one with Exchange Online PowerShell: Connect-ExchangeOnline New-Mailbox -Shared -Name \"Support\" -DisplayName \"Support\" -PrimarySmtpAddress support@example.com Add-MailboxPermission -Identity support@example.com -User alice@example.com -AccessRights FullAccess -AutoMapping $true Add-RecipientPermission -Identity support@example.com -Trustee alice@example.com -AccessRights SendAs -Confirm:$false Set-Mailbox -Identity support@example.com -MessageCopyForSentAsEnabled $true -MessageCopyForSendOnBehalfEnabled $true The last line keeps a copy of replies in the shared mailbox’s Sent Items, which is off by default and a frequent complaint. The shared mailbox has no password and sign-in should stay blocked; if someone needs to log in directly, that is a sign a licensed user mailbox is the right object. Distribution group A distribution group is a list. Mail to sales@ is delivered to each member’s inbox with no central copy, no shared state and no shared Sent Items. That suits announcements, on-call rotations and small teams who each own what they pick up, and it is the lightest object to manage. It can be restricted to internal senders, moderated, and nested inside other groups: New-DistributionGroup -Name \"Sales Team\" -PrimarySmtpAddress sales@example.com -Members alice@example.com,bob@example.com Set-DistributionGroup -Identity sales@example.com -RequireSenderAuthenticationEnabled $false Get-DistributionGroupMember -Identity sales@example.com Set RequireSenderAuthenticationEnabled to false only for addresses that must accept external mail. Groups cannot be given Send As by default, but a member can be granted it so replies come from the group address. Dynamic distribution groups build membership from attributes such as department, which suits large organisations with reliable directory data. Microsoft 365 Group A Microsoft 365 Group creates a group mailbox, a SharePoint document library, a shared calendar, a Planner plan and, if you choose, a Teams team, all with one membership list. Members see conversations in Outlook’s Groups section or in Teams rather than in their inbox unless they subscribe, and there is no shared read state or per-message ownership. It is the right choice for a project team that needs files and chat with the address as a side effect, and the wrong choice for a support inbox. Creating one from the Microsoft 365 admin center or with New-UnifiedGroup produces all the components at once; expect users to ask where the SharePoint site came from. Choosing and converting Ask two questions. Does the team need to see whether a colleague already replied? If yes, a shared mailbox. Do they need shared files, a calendar and Teams tied to the same membership? If yes, a Microsoft 365 Group. Otherwise, a distribution group. Existing objects can be reshaped to a point: Set-Mailbox -Type Shared converts a licensed user mailbox to a shared one and back with -Type Regular , and a distribution group can be upgraded to a Microsoft 365 Group from the admin center when it has no nested groups and no on-premises sync. A Microsoft 365 Group cannot be downgraded, so treat that upgrade as one-way. Verify and keep it tidy After creating any of the three, send a test message from an external address and confirm delivery lands where expected, then reply and confirm the From address and the Sent Items copy. Check Get-Mailbox support@example.com | Format-List RecipientTypeDetails, ProhibitSendReceiveQuota for the shared mailbox type and quota. The common pitfall is a shared mailbox that grows past 50 GB unnoticed and stops receiving mail; set a retention policy or assign a licence before that happens. For the leaver side of these objects see Offboarding an employee: checklist for Active Directory, Microsoft 365, Google Workspace and Zoho . Shared mailbox vs distribution group at a glance shared mailbox vs distribution group: the questions this guide answers. Official documentation: Microsoft 365 documentation , RFC 5321 (SMTP) . Related guides: Microsoft 365: set up SPF, DKIM and DMARC for Exchange Online · Exim 4.99/4.100 on cPanel and DirectAdmin: the 2026 security fixes and what changed for admins · Roundcube “database error” and webmail login loops on cPanel · Microsoft 365 Business plans compared . Originally published on srvScripts — tested how-to guides and free tools for people who run servers.",
+            "url": "https://dev.to/srvscripts/microsoft-365-shared-mailbox-vs-distribution-group-vs-microsoft-365-group-41c1",
+            "source": "DEV Community",
+            "category": "developpement",
+            "tags": [
+                "developpement",
+                "programmation",
+                "rust",
+                "web"
+            ],
+            "published_at": "2026-12-26T12:00:08+00:00",
+            "collected_at": "2026-12-26T12:12:55.209876+00:00"
+        },
+        {
+            "id": "f0583f8af121634a44e1b179036b1f7b296deec95cd29c5b4037be290b94475e",
+            "title": "10-411: Compilers for Machine Learning",
+            "description": "Instructor: George Hotz Comments",
+            "url": "https://10-411.com/",
+            "source": "Lobsters",
+            "category": "intelligence_artificielle",
+            "tags": [
+                "developpement",
+                "machine_learning",
+                "open-source",
+                "programmation"
+            ],
+            "published_at": "2026-12-26T11:55:25+00:00",
+            "collected_at": "2026-12-26T12:12:55.067246+00:00"
+        },
+        {
+            "id": "d6dc6b7c81c957851638a2104da7fb404ace9cad40cea3cbb8316eba59cb819a",
+            "title": "Windows 11 gets Linux-inspired verbose boot and shutdown logging via new NTDEV mod — tool replaces startup logo with deeper real-time diagnostics than stock Windows",
+            "description": "New verbose Windows 11 tool shows 'everything happening behind it, from the power button to the desktop and back again, on a real boot log.'",
+            "url": "https://www.tomshardware.com/software/windows/windows-11-gets-linux-inspired-verbose-boot-and-shutdown-logging-via-new-ntdev-mod-tool-replaces-startup-logo-with-deeper-real-time-diagnostics-than-stock-windows",
+            "source": "Tom's Hardware",
+            "category": "linux",
+            "tags": [
+                "cpu",
+                "gpu",
+                "hardware",
+                "linux",
+                "pc",
+                "windows"
+            ],
+            "published_at": "2026-12-26T11:50:00+00:00",
+            "collected_at": "2026-12-26T12:12:56.959943+00:00"
+        },
+        {
+            "id": "53413bf2e6a0b989372159f1278a5dadc0d9b5bb04cb53842272760705d4b732",
+            "title": "GTA 6 PC mod slashes load times by 67% from 38.3 to 12.5 seconds — update works on Vodka and larp-more-better launchers, allows you to jump into game in under 13 seconds",
+            "description": "The Faster Startup Version mod cuts some of the game's unnecessary loading features to reduce loading time by more than 20 seconds.",
+            "url": "https://www.tomshardware.com/video-games/pc-gaming/gta-6-pc-mod-slashes-load-times-by-67-percent-from-38-3-to-12-5-seconds-update-works-on-vodka-and-larp-more-better-launchers-allows-you-to-jump-into-game-in-under-13-seconds",
+            "source": "Tom's Hardware",
+            "category": "hardware",
+            "tags": [
+                "cpu",
+                "gpu",
+                "hardware",
+                "pc"
+            ],
+            "published_at": "2026-12-26T11:25:00+00:00",
+            "collected_at": "2026-12-26T12:12:56.960036+00:00"
+        },
+        {
+            "id": "9f720383a54a8f734e10c187496561cc36d7a2fa1db0e47d30e32e29cacadd53",
+            "title": "London's facial recognition cameras blur the lines between security and privacy",
+            "description": "Comments",
+            "url": "https://www.cnn.com/2026/12/24/europe/london-facial-recognition-cameras-surveillance-intl-gbr",
+            "source": "Hacker News",
+            "category": "developpement",
+            "tags": [
+                "open-source",
+                "programmation",
+                "startup"
+            ],
+            "published_at": "2026-12-26T11:10:31+00:00",
+            "collected_at": "2026-12-26T12:12:54.893059+00:00"
+        },
+        {
+            "id": "bcaa76a8dccaa7366b20dec3b3a31e3fae48eab25face716a6d628957922575a",
+            "title": "3D printer running Doom 3 at 30 FPS is a different kind of 3DBenchy — Snapmaker’s Arm Mali-G52 GPU powers built-in 480 x 320 display, Quake III and Diablo also playable via USB controller",
+            "description": "Firmware developers have enabled a whole new level of 3D printer benchmarking after they shared the code to run classic PC games like Doom 3, Quake III, and Diablo with Hellfire on their 3D printer’s SoC and built-in screen.",
+            "url": "https://www.tomshardware.com/3d-printing/3d-printer-running-doom-3-at-30-fps-is-a-different-kind-of-3dbenchy-snapmakers-arm-mali-g52-gpu-powers-built-in-480-x-320-display-quake-iii-and-diablo-also-playable-via-usb-controller",
+            "source": "Tom's Hardware",
+            "category": "hardware",
+            "tags": [
+                "cpu",
+                "gpu",
+                "hardware",
+                "pc"
+            ],
+            "published_at": "2026-12-26T11:00:00+00:00",
+            "collected_at": "2026-12-26T12:12:56.960123+00:00"
+        },
+        {
+            "id": "9e13c0d7b3b7f1ffcd6f02d194a1aafe2fc7036a3a86faec0912e4d7d47b9335",
+            "title": "Bitcoin ETFs in 2026: Record Outflows and the First Losing Year",
+            "description": "Spot bitcoin ETFs lost $7.10B in 2026 through Dec. 15 after a record $6.2B November exit. Here are the flows, the winning funds and what the year taught investors.",
+            "url": "https://news.bitcoin.com/bitcoin-etf/bitcoin-etfs-2026-record-outflows-first-losing-year/",
+            "source": "Bitcoin.com News",
+            "category": "blockchain_web3",
+            "tags": [
+                "bitcoin",
+                "blockchain",
+                "crypto"
+            ],
+            "published_at": "2026-12-26T11:00:00+00:00",
+            "collected_at": "2026-12-26T12:13:11.426101+00:00"
+        },
+        {
+            "id": "6ac8605bb80f6495444d6917eb89f324307ba3b5ee86a51b8086585f4ad4bfe9",
+            "title": "Battery-free holiday card lights up 21 Charlieplexed LEDs using only your phone's NFC — complete with a hidden Android easter egg and custom web message",
+            "description": "Holiday card with 21 LED blinkenlights powers up with only NFC scanning — complete with customized digital message",
+            "url": "https://www.tomshardware.com/maker-stem/battery-free-holiday-card-lights-up-21-charlieplexed-leds-using-only-your-phones-nfc-complete-with-a-hidden-android-easter-egg-and-custom-web-message",
+            "source": "Tom's Hardware",
+            "category": "hardware",
+            "tags": [
+                "android",
+                "cpu",
+                "git",
+                "gpu",
+                "hardware",
+                "pc"
+            ],
+            "published_at": "2026-12-26T10:30:00+00:00",
+            "collected_at": "2026-12-26T12:12:56.960197+00:00"
+        },
+        {
+            "id": "ee52b32892d2027c53e938667d8306ba5a2dedafdaadb3c3bd59d1cbee619470",
+            "title": "Show HN: Touch screens for Home Assistant – esphome / lvgl",
+            "description": "Comments",
+            "url": "https://github.com/MaxGramser/homeassistant_espscreen",
+            "source": "Hacker News",
+            "category": "developpement",
+            "tags": [
+                "open-source",
+                "programmation",
+                "startup"
+            ],
+            "published_at": "2026-12-26T10:26:18+00:00",
+            "collected_at": "2026-12-26T12:12:54.892820+00:00"
+        },
+        {
+            "id": "483064fd0f133bf4802281ad51bf12fa6e4cb55e37fd92ee8561874c80d119be",
+            "title": "Static site hosting, only slightly overengineered",
+            "description": "Comments",
+            "url": "https://overengineer.dev/blog/2026/12/26/static-site-hosting/",
+            "source": "Lobsters",
+            "category": "developpement",
+            "tags": [
+                "developpement",
+                "open-source",
+                "programmation"
+            ],
+            "published_at": "2026-12-26T10:22:50+00:00",
+            "collected_at": "2026-12-26T12:12:55.067085+00:00"
+        },
+        {
+            "id": "9fabd850f6f47c11387fa2374516bcf01cfe63655fbad66c9ac2f90cabe3348c",
+            "title": "Your Galaxy phone has a secret detective that tracks odd background behavior. Here’s how to use it",
+            "description": "Saves you a lot of the guesswork and time.",
+            "url": "https://www.androidauthority.com/how-to-use-samsung-nice-catch-3748078/",
+            "source": "Android Authority",
+            "category": "mobile",
+            "tags": [
+                "android",
+                "smartphone"
+            ],
+            "published_at": "2026-12-26T10:00:35+00:00",
+            "collected_at": "2026-12-26T12:13:02.800414+00:00"
+        },
+        {
+            "id": "c452b252f3eb3efa49165c368dbc043eb6fd7c92538eb5777686540c1c804abb",
+            "title": "Talking Point: What Are You Playing This Weekend? (26th December)",
+            "description": "The boxiest of boxing days. Hello friends, hope you all had a pleasant, restful Christmas – however you celebrate! It's been a bit of a quiet one here, but Nintendo did surprise us with the first trailer for The Legend of Zelda movie. We broke down everything you might have missed , and if you haven't seen the official poster yet, then be sure to check that out too. Read the full article on nintendolife.com",
+            "url": "https://www.nintendolife.com/features/talking-point-what-are-you-playing-this-weekend-26th-december",
+            "source": "Nintendo Life",
+            "category": "gaming",
+            "tags": [
+                "gaming",
+                "nintendo"
+            ],
+            "published_at": "2026-12-26T10:00:00+00:00",
+            "collected_at": "2026-12-26T12:13:09.512867+00:00"
+        },
+        {
+            "id": "ced3d070fee39a9694566fca402bb872eb2fc715dba88e6f978dca4b8f7c2c02",
+            "title": "C3 0.8.7 Released",
+            "description": "Comments",
+            "url": "https://c3-lang.org/blog/c3_0_8_7_a_big_heap_of_cleanup/",
+            "source": "Lobsters",
+            "category": "developpement",
+            "tags": [
+                "developpement",
+                "open-source",
+                "programmation"
+            ],
+            "published_at": "2026-12-26T09:41:11+00:00",
+            "collected_at": "2026-12-26T12:12:55.066576+00:00"
+        },
+        {
+            "id": "e2f7fc1710f01712751d2938f3dc3c78d1e1fd9ed4c7f8d73c609602b0829121",
+            "title": "Nexi Breach Exposes Card Data From About 42,000 Transactions, Including Some CVVs",
+            "description": "Italian payments group Nexi has disclosed that it detected unauthorized access to its systems, allowing the attackers to harvest sensitive payment transaction data from a \"limited number\" of customers. The incident, which it detected on December 10, 2026, allowed unknown attackers to steal certain payment transaction data, including card details. In a small number of cases, the breach also led",
+            "url": "https://thehackernews.com/2026/12/nexi-breach-exposes-card-data-from.html",
+            "source": "The Hacker News",
+            "category": "cybersecurite",
+            "tags": [
+                "cybersecurite",
+                "hacking",
+                "vulnerabilites"
+            ],
+            "published_at": "2026-12-26T08:47:44+00:00",
+            "collected_at": "2026-12-26T12:12:51.059681+00:00"
+        },
+        {
+            "id": "0932fea61136986eecae852d2b15c5aef68be0c69db9eaacd7f4229763142acd",
+            "title": "If you must vibe code, here are some projects we'd like to see",
+            "description": "Put the bots to work reviving neglected software and tackling the unglamorous graft programmers leave behind",
+            "url": "https://www.theregister.com/ai-and-ml/2026/12/26/an-amiga-workbench-like-desktop-for-linux-would-be-great-fun-and-other-cool-llm-ideas/5308528",
+            "source": "The Register",
+            "category": "technologie",
+            "tags": [
+                "entreprise",
+                "informatique",
+                "technologie"
+            ],
+            "published_at": "2026-12-26T08:32:00+00:00",
+            "collected_at": "2026-12-26T12:12:53.744869+00:00"
+        },
+        {
+            "id": "87f472c10386e8c2b6ac18294d34a881022f488603f20194b365186e0d806509",
+            "title": "SonicBoom-v0.2.0, Vulkan and compacted SBoM",
+            "description": "Comments",
+            "url": "https://hardenedvault.com/articles/sonicboom-v0-2-0",
+            "source": "Hacker News",
+            "category": "developpement",
+            "tags": [
+                "open-source",
+                "programmation",
+                "startup"
+            ],
+            "published_at": "2026-12-26T07:02:46+00:00",
+            "collected_at": "2026-12-26T12:12:54.893603+00:00"
+        },
+        {
+            "id": "35be44cef1c2ef61a107095fce0c9c5ef05a17b82675b0b0b2899bf48b98984b",
+            "title": "Strategy Hits 855K BTC After $14.7B Buying Spree, Yet Shares Carry Less Bitcoin",
+            "description": "Strategy's latest filing puts its bitcoin holdings at 855,000 after about $14.7 billion in purchases this year. Preferred stock sales funded most of its biggest bitcoin buy before the company spent billions repurchasing those shares.",
+            "url": "https://news.bitcoin.com/featured/strategy-hits-855k-btc-after-14-7b-buying-spree-yet-shares-carry-less-bitcoin/",
+            "source": "Bitcoin.com News",
+            "category": "blockchain_web3",
+            "tags": [
+                "bitcoin",
+                "blockchain",
+                "crypto"
+            ],
+            "published_at": "2026-12-26T07:00:00+00:00",
+            "collected_at": "2026-12-26T12:13:11.426189+00:00"
+        },
+        {
+            "id": "66eb8a957501e37f84a1b42aeb0c755a99449039120ed4c211c0c458984f4543",
+            "title": "Happy Eyeballs v3 in Firefox",
+            "description": "Comments",
+            "url": "https://datatracker.ietf.org/meeting/125/materials/slides-125-happy-hev3-in-firefox-00",
+            "source": "Hacker News",
+            "category": "developpement",
+            "tags": [
+                "open-source",
+                "programmation",
+                "startup"
+            ],
+            "published_at": "2026-12-26T06:49:32+00:00",
+            "collected_at": "2026-12-26T12:12:54.892907+00:00"
+        },
+        {
+            "id": "ae7e46dbea821d3fb7302c592acd7eec5ccda7eaff5b10685ed11059e1db61b0",
+            "title": "WebRTC Skimmer May Have Stolen 32,000+ Supré Customers’ Credit Card Data",
+            "description": "Australian fashion retailer Supré has disclosed that more than 32,000 customers may have had their credit card information stolen by threat actors as part of a skimming attack that recently came to light. According to ABC News, the skimmer was present on the retailer's checkout page from November 10 until December 24, 2026. In a statement shared with Australia's public broadcaster, a",
+            "url": "https://thehackernews.com/2026/12/webrtc-skimmer-may-have-stolen-32000.html",
+            "source": "The Hacker News",
+            "category": "cybersecurite",
+            "tags": [
+                "cybersecurite",
+                "hacking",
+                "vulnerabilites"
+            ],
+            "published_at": "2026-12-26T06:46:11+00:00",
+            "collected_at": "2026-12-26T12:12:51.059822+00:00"
+        },
+        {
+            "id": "794f4ee0a2f5a8f2d440a150c219e140e9717c2b9158dd2b0b3a03fae6ef00d6",
+            "title": "Bookworm is a 3D PDF reader",
+            "description": "Comments",
+            "url": "https://github.com/resarytrew/bookworm",
+            "source": "Hacker News",
+            "category": "developpement",
+            "tags": [
+                "open-source",
+                "programmation",
+                "startup"
+            ],
+            "published_at": "2026-12-26T06:32:15+00:00",
+            "collected_at": "2026-12-26T12:12:54.893325+00:00"
+        },
+        {
+            "id": "9b74696003489a3aa48dd877c5898f93f5ee2b3a359b6eea0024545f4ab77a20",
+            "title": "Abandonment of safe medical advice by LLMs under patient resistance",
+            "description": "Comments",
+            "url": "https://www.science.org/doi/10.1126/science.ael6556?referrer=https%3A%2F%2Fvix.ing%2F",
+            "source": "Hacker News",
+            "category": "intelligence_artificielle",
+            "tags": [
+                "llm",
+                "open-source",
+                "programmation",
+                "startup"
+            ],
+            "published_at": "2026-12-26T06:21:09+00:00",
+            "collected_at": "2026-12-26T12:12:54.893095+00:00"
+        },
+        {
+            "id": "ce4bb7d0c8c3b82070a5891a0f181db8fa5b2e3a36aaaa907232c0440747ae66",
+            "title": "Handwritten Digit Recognition",
+            "description": "Comments",
+            "url": "https://code.jsoftware.com/wiki/Essays/Handwritten_Digit_Recognition",
+            "source": "Lobsters",
+            "category": "developpement",
+            "tags": [
+                "developpement",
+                "git",
+                "open-source",
+                "programmation"
+            ],
+            "published_at": "2026-12-26T04:51:38+00:00",
+            "collected_at": "2026-12-26T12:12:55.067278+00:00"
+        },
+        {
+            "id": "30ebe92e9ad166bc42267a18fceb7eaf3fba549f25949a5d38416620aa5dae7a",
+            "title": "Comparing parallel functional array languages: Programming and performance",
+            "description": "Comments",
+            "url": "https://www.sciencedirect.com/science/article/pii/S074373152600153X",
+            "source": "Lobsters",
+            "category": "developpement",
+            "tags": [
+                "developpement",
+                "open-source",
+                "programmation"
+            ],
+            "published_at": "2026-12-26T04:50:51+00:00",
+            "collected_at": "2026-12-26T12:12:55.066543+00:00"
+        },
         {
             "id": "23f365f96177f645b07c98367168b479ed6febc7f62dd169dfa62eb994894fa4",
             "title": "Memory Leaks in a Manuscript: The Small References That Slowly Exhaust Your Reader",
@@ -666,6 +1214,21 @@
             ],
             "published_at": "2026-12-25T22:10:54+00:00",
             "collected_at": "2026-12-26T03:59:50.480145+00:00"
+        },
+        {
+            "id": "e7303f4598385f62eeee85715a871f9131c2d739bc3698db0001ca7aa2ce3074",
+            "title": "End of an Era",
+            "description": "Comments",
+            "url": "https://www.highcaffeinecontent.com/blog/20261224-End-Of-An-Era",
+            "source": "Hacker News",
+            "category": "developpement",
+            "tags": [
+                "open-source",
+                "programmation",
+                "startup"
+            ],
+            "published_at": "2026-12-25T21:29:57+00:00",
+            "collected_at": "2026-12-26T12:12:54.892980+00:00"
         },
         {
             "id": "7ea4e871c1dc1b413576bae24440f38ddec6098c6d0b8667f789344eb7a97a3a",
@@ -649951,6 +650514,21 @@
             ],
             "published_at": null,
             "collected_at": "2026-12-25T22:21:24.971159+00:00"
+        },
+        {
+            "id": "a1864552dfcfb50c076d0e5db65d52536cd91ea6a8bcf86a6dc179bfceea5ed4",
+            "title": "Europe finally builds world-class EVs — but will Americans pay the price?",
+            "description": "Driven gently, the 2027 BMW iX3 50 xDrive can range for a class-whipping 430 miles in the real world, about 130 more than a Tesla Model Y Performance - enough for useful extra hours on the road before you recharge, especially around town. I tested BMW's much-hyped \"Neue Klasse\" EV alongside the 2027 Mercedes-Benz GLC […]",
+            "url": "https://www.theverge.com/transportation/1061145/europe-evs-bmw-ix3-mercedes-glc-us-tariffs",
+            "source": "The Verge",
+            "category": "technologie",
+            "tags": [
+                "gadgets",
+                "internet",
+                "technologie"
+            ],
+            "published_at": null,
+            "collected_at": "2026-12-26T12:12:53.079065+00:00"
         }
     ]
 }
