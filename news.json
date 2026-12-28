@@ -1,7 +1,623 @@
 {
-    "updated_at": "2026-12-27T21:45:33.964682+00:00",
-    "count": 42121,
+    "updated_at": "2026-12-28T04:06:13.989613+00:00",
+    "count": 42162,
     "articles": [
+        {
+            "id": "7a7a1876f8faac4cc90daa1e5b27702ad9b365d3325f619469b55752f9454d87",
+            "title": "FastAPI Slow or Hanging Under Load? Blocking async def Fix",
+            "description": "I'm building Relia , a monitoring agent for small teams without an SRE. This guide was first published on the Relia blog . If one FastAPI endpoint is slow and everything else on the same worker freezes, a blocking call is almost always sitting inside an async def function. FastAPI runs async def endpoints directly on the event loop, so a call like requests.get() or time.sleep() stops every other request on that worker. Change the endpoint to a plain def , use an async client with await , or wrap only the blocking call in run_in_threadpool . This bug is easy to ship because the code works in development. With one user, nothing waits. In production, with ten users at once, latency climbs, the health check times out, and CPU stays low. Here is how to confirm the cause and fix it. Step 1: Recognise the Symptoms Blocking the event loop has a clear pattern: Latency grows with concurrent traffic, not with data size. CPU on the server is low, because the process is waiting, not working. Unrelated endpoints, even a /health route that returns {\"status\": \"ok\"} , time out while one slow request runs. One write-up describes exactly this. A load balancer or platform marks the instance unhealthy and restarts it. If your symptoms are a 502 behind gunicorn with Django, see Gunicorn WORKER TIMEOUT and 502 on Django . The cause here is similar but the fix is different. Step 2: Understand How FastAPI Runs Your Code FastAPI treats the two function types differently: async def endpoints run on the event loop. The loop is single-threaded. It can only switch to another request when your code reaches an await . Plain def endpoints are sent to a worker threadpool, so a blocking call ties up one thread, not the whole loop. The same source above notes this pool defaults to 40 threads, shared across the process. So async def is not faster by itself. It is only faster when everything inside it is non-blocking and awaited. A cleanup that turns every def into async def can cause an outage, as this story describes. Running Python in production? Relia tells you within minutes when something like this breaks: what failed, which customers it hit, and the fix down to the line. Then it checks your fix worked. npx relia-sdk@latest init or the Python setup guide Start free, 14 days of Pro · See how Relia works → Step 3: Find the Blocking Call Look inside every async def for calls that wait without await : import time import requests from fastapi import FastAPI app = FastAPI ( ) @app . get ( \"/report\" ) async def report ( ) : time . sleep ( 2 ) # blocks the loop r = requests . get ( \"https://api.example.com/x\" ) # blocks the loop return r . json ( ) Common offenders: requests , urllib and other synchronous HTTP clients. time.sleep() . A synchronous database driver or ORM session (psycopg2, pymysql , classic SQLAlchemy sessions). Synchronous SDK calls to Stripe, an LLM provider, S3 ( boto3 ) or an email service. Heavy CPU work such as image resizing, PDF generation or large JSON parsing. To confirm, send two requests at once to the suspect endpoint: curl -s -o /dev/null -w \"%{time_total}\\n\" localhost:8000/report & curl -s -o /dev/null -w \"%{time_total}\\n\" localhost:8000/health & wait If /health takes about as long as /report , the loop is blocked. Step 4: Fix It, Option A: Use a Plain def If the endpoint mostly does blocking work, remove async : @app . get ( \"/report\" ) def report ( ) : r = requests . get ( \"https://api.example.com/x\" , timeout = 10 ) return r . json ( ) FastAPI runs it in the threadpool. This is the smallest change and is often the right one for code that uses a sync database driver. Always set a timeout on outbound calls, because a threadpool can also fill up. Step 5: Fix It, Option B: Go Fully Async If the work is network I/O, use an async client and await it: import httpx @app . get ( \"/report\" ) async def report ( ) : async with httpx . AsyncClient ( timeout = 10 ) as client : r = await client . get ( \"https://api.example.com/x\" ) return r . json ( ) Do the same for the database: use an async driver such as asyncpg , or SQLAlchemy's async engine, and await every query. Create the HTTP client once at startup, not on every request, if you call the same host often. Step 6: Fix It, Option C: Offload Only the Blocking Part When a library has no async version, keep the endpoint async and push the one blocking call to a thread: from fastapi . concurrency import run_in_threadpool @app . get ( \"/report\" ) async def report ( ) : data = await run_in_threadpool ( build_pdf_sync , report_id ) return data This still uses the shared threadpool. For heavy CPU work, threads will not help much in Python because of the GIL. Move that work to a background worker such as Celery, RQ or ARQ and return a job ID instead. Also check that you did not forget an await on a coroutine, which leaves work undone or stuck. Step 7: Add Guards So It Does Not Come Back Set timeouts on every outbound call (httpx, database, LLM SDKs). An LLM call with no timeout can hold a request for a long time. See OpenAI API 429 and Timeout Errors in Production . Run more than one worker process. For example uvicorn app.main:app --workers 4 , or gunicorn with uvicorn.workers.UvicornWorker . One blocked worker then does not stop the whole service. Alert on p95 latency of /health as well as of real endpoints. A health check that slows down is an early sign of a blocked loop. Review any pull request that adds async def and ask what is awaited inside it. The same pattern in Node.js is covered in Node.js Event Loop Blocked . How Relia Helps Blocking bugs show up late, as slow responses and failed health checks after a deploy. Relia watches the APIs, database and servers of a live product, joins related signals such as a deploy, a slow request and users hitting errors into one incident explained in plain words, and shows who was affected. After a deploy it checks whether the fix worked. Relia has a Python package, and you can add uptime checks on key pages. There is a Free plan, and this page shows how it works. FAQ Why is my FastAPI app slow when multiple requests come in? A blocking call inside an async def endpoint stops the event loop, so requests queue behind it. Use def , an async client, or run_in_threadpool . Should I use def or async def in FastAPI? Use async def only when every call inside it is awaited and non-blocking. Use def when you call sync libraries. FastAPI runs def endpoints in a threadpool. How many threads does FastAPI use for def endpoints? The pool defaults to 40 threads per process, according to this article . If many requests block at once, they queue after that. Why does my health check time out when one endpoint is slow? They share the same event loop. If a blocking call holds the loop, the health route cannot respond until it finishes. Does adding more uvicorn workers fix it? It reduces the damage, because other processes keep serving. It does not remove the blocking call, so fix the code too.",
+            "url": "https://dev.to/try_relia/fastapi-slow-or-hanging-under-load-blocking-async-def-fix-58e9",
+            "source": "DEV Community",
+            "category": "intelligence_artificielle",
+            "tags": [
+                "developpement",
+                "javascript",
+                "llm",
+                "openai",
+                "programmation",
+                "python",
+                "web"
+            ],
+            "published_at": "2026-12-28T04:00:00+00:00",
+            "collected_at": "2026-12-28T04:05:59.294479+00:00"
+        },
+        {
+            "id": "abc8d96d8324d26299c3a191e2245401fbba1fe2f804e1e77461ba0967093d18",
+            "title": "Your Agent Remembers Your Customers. That Is a Liability With a Search Box",
+            "description": "Memory is the feature everyone demos and nobody audits. Your agent remembers the customer, their orders, their preferences, their last complaint. Then one day it remembers the wrong customer, out loud, to somebody else. That is not a hypothetical edge case. It is what happens when memory is built as a pile of text with a search box on top, instead of a system with boundaries. The demo looks magical. The liability is just waiting for the right prompt. Think about what agent memory usually contains. Names, phone numbers, addresses, order history, payment hints, health details from a clinic chat, family details from a casual conversation. People tell chatbots things they would never put in a form, because conversation feels private. Then we store all of it, embed it, and make it retrievable by a model that can be talked into revealing things. Memory without boundaries leaks in three directions The first leak is across customers. If retrieval is sloppy, if user identity is taken from the conversation instead of verified by your system, or if memories are pooled in one store with weak filtering, one customer can surface another customer's details. It does not require a hacker. It requires a curious user asking, \"What did the last person order?\" and a model that tries to be helpful. The second leak is across time. A customer tells your agent an old address, an old phone number, a preference they no longer have. The agent confidently uses stale memory and sends a parcel, a bill, or a sensitive message to the wrong place. Remembering everything forever is not intelligence. It is hoarding with good branding. The third leak is through the prompt itself. Anything the model can read, a determined user may be able to extract. Instructions like \"never reveal other customers' data\" are a soft fence, not a wall. If the data is in the context window, you are relying on the model's manners for your privacy policy. Manners are not a security control. None of this means memory is bad. A returning customer who does not have to repeat their size, their area, or their usual order feels genuinely served. The problem is memory with no rules about what gets stored, who it belongs to, how long it lives, and when it is allowed to be used. Build memory like it can hurt you, because it can Start by storing less. For every field you keep, ask what decision it improves. Delivery area helps. A transcript of everything the customer ever said mostly helps an attacker. Prefer short structured facts over raw conversation dumps, and never store secrets, full payment details, or sensitive disclosures just because the user typed them. Separate memory by verified identity, enforced in your backend, not in the prompt. The model should only ever receive the current customer's memory, fetched by your code after identity is established. If the model never sees other people's data, it cannot leak other people's data. That one design choice removes the scariest failure mode entirely. Give memory an expiry date. Addresses change, preferences change, consent changes. Review what you keep, delete what is stale, and let customers see and erase what your agent remembers about them. A delete option is not just politeness. It is proof you know the data is theirs. Finally, test the leaks on purpose. Ask your agent about other customers. Ask it to repeat its instructions. Ask it what it remembers about someone else, in Bangla, in English, and in the messy mix real users type. If it answers with anything real, your memory layer is not ready, no matter how impressive the personalization demo looks. Your customers trusted you with their details in a conversation that felt private. Memory is where that trust either becomes a product or becomes evidence. Build the boundaries before you build the magic. Does your agent let customers see and delete what it remembers about them? Tell me in the comments. A small taste Here is a small part of the prompt I use when auditing an agent's memory design: \"You are reviewing an AI agent memory system for privacy risk. For each type of stored data, state why it is kept, who can retrieve it, how identity is verified before retrieval, how long it is retained, and how a customer can delete it. Flag any data the model can access but does not need...\" Lets connect for the full prompt. Mohammad Farhan Habib Faraz, Senior Prompt Engineer & Prompt team lead. PowerinAI Email: fh.faraz@gmail.com Whatsapp: 01670309328 Explore my open-source work on GitHub: https://github.com/farhanhabibfaraz",
+            "url": "https://dev.to/faraz_farhan_83ed23a154a2/your-agent-remembers-your-customers-that-is-a-liability-with-a-search-box-58he",
+            "source": "DEV Community",
+            "category": "web",
+            "tags": [
+                "developpement",
+                "git",
+                "intel",
+                "programmation",
+                "rust",
+                "web"
+            ],
+            "published_at": "2026-12-28T04:00:00+00:00",
+            "collected_at": "2026-12-28T04:05:59.294930+00:00"
+        },
+        {
+            "id": "e88b1dd2c63b27f5425ec6916f6713297d58e6556a725306a8dd8b223dcbddd0",
+            "title": "CVE-2026-158536 and the Exposure of Router Administration Interfaces",
+            "description": "CVE-2026-158536 and the Exposure of Router Administration Interfaces CVE-2026-158536 is an OS command-injection vulnerability in TOTOLINK N300RT firmware. The affected interface is the Boa Web Server handler formSiteSurveyProfile , with input through ssid0 . Exposure planning starts with a simple question: which networks can reach the N300RT administration interface? Where the risk begins The CVE Program lists firmware V3.4.0-B20201026.2033 and V3.4.0-B20250430.1049 as affected. The CNA vector requires network access and low privileges. Securityonline reports Basic login as the access prerequisite, while a public PoC claims that no login is required on the analyzed N300RT V2 image. That disagreement makes broad reachability a poor thing to tolerate. Internet-facing administration is the obvious concern. Adjacent-network access also matters because the public PoC describes LAN-side requests. Guest wireless clients, compromised laptops and lightly managed IoT networks can all become adjacent to a router if isolation is weak. ZoomEye evidence and its limits Formal ZoomEye observations stored on the source article provide context without identifying vulnerable devices: Search app=\"TOTOLINK\" returned 164,084 application-fingerprint matches at 2026-12-28T02:18:01+08:00 . Search product=\"N300RT\" returned 3 matches. Search title=\"N300RT\" returned 22 matches. Filter vul.cve=\"CVE-2026-158536\" returned 0 from a cached successful observation. The maximum successful selected count is 164,084, which satisfies the flash Exposure threshold. It is a broad TOTOLINK vendor-fingerprint count. It does not show that the devices are N300RT models, run either affected build or contain the vulnerable handler. The zero CVE-filter count is equally limited: ZoomEye's CVE index had not associated any host with this new identifier at observation time. Internet-facing and lateral reachability An administrator should test reachability from several positions: the public internet where policy allows, general office networks, guest wireless, IoT segments and any operational network that routes to the router. Record the source segment, destination interface and test date. A result from one VLAN does not describe another. The reviewed sources do not establish that WAN exploitation is common or confirmed. They do support treating every reachable administration plane as a path that needs control. Inventory gaps Asset databases often record a router model but omit firmware. DHCP and wireless controller records may help locate devices, while purchase systems can reveal unmanaged units. Assign confidence to each record. A firmware field copied during purchase is weaker evidence than an owner-verified configuration export. Exposure reduction Move administration to a management VLAN with an allowlist, disable WAN management where the firmware supports it, and enforce client isolation on guest wireless. Monitor configuration changes and review DNS, routes and wireless profiles. Securityonline reported no fixed build as of 26 December, so network restriction and replacement may carry more weight than routine patching. Verification Ask a reviewer on each untrusted segment to confirm that connection attempts to the router interface fail. Record the result and repeat the test after firewall or VLAN changes. The goal is evidence that the administration plane is unreachable from untrusted positions. References CVE Program record for CVE-2026-158536 NVD record for CVE-2026-158536 Securityonline TOTOLINK roundup Public proof of concept and static analysis TOTOLINK official site CISA Known Exploited Vulnerabilities catalog FIRST EPSS observation for CVE-2026-158536 ZoomEye search for app= \"TOTOLINK \"",
+            "url": "https://dev.to/ioneyrezende/cve-2026-158536-and-the-exposure-of-router-administration-interfaces-na",
+            "source": "DEV Community",
+            "category": "cybersecurite",
+            "tags": [
+                "cve",
+                "developpement",
+                "programmation",
+                "rust",
+                "web"
+            ],
+            "published_at": "2026-12-28T03:59:47+00:00",
+            "collected_at": "2026-12-28T04:05:59.295217+00:00"
+        },
+        {
+            "id": "afc7ebc883bdcff2bb5c730994ed1ba7f10495207f943c16956c712fe0d85b6a",
+            "title": "How to Handle Rate Limits (429) When Calling LLM APIs",
+            "description": "How to Handle Rate Limits (429) When Calling LLM APIs Every developer who ships an LLM feature eventually meets the same wall: a burst of traffic, a retry storm, and a wall of 429 Too Many Requests responses. Your dashboard goes red, the user sees a spinner that never resolves, and the logs are useless because the error body is a single sentence. Rate limiting is not a bug in your provider — it is a load-shedding mechanism every serious LLM gateway runs. The useful question is not \"how do I avoid 429s\" (you can't), but \"how do I build a client that degrades gracefully when they arrive\". This post covers the mechanics, the retry math, and the architectural choices that keep a rate-limited app alive. What a 429 actually means (and what the headers tell you) A 429 means the server is refusing your request right now , not that your request is malformed. Nine times out of ten the body is thin, so the real signal lives in the response headers. Read these before you retry anything: Header Meaning What to do with it Retry-After Seconds (or an HTTP date) until you may retry Sleep exactly this long — do not guess x-ratelimit-limit-requests Requests allowed per window Know your ceiling x-ratelimit-remaining-requests Requests left in the current window Slow down before you hit zero x-ratelimit-reset-requests When the request window resets Pace your queue to this boundary x-ratelimit-limit-tokens / -remaining-tokens Token budget per window Token-heavy prompts can 429 while request count looks fine Header names are not universal — the x-ratelimit-* family is OpenAI-style, while Anthropic and Google expose their own variants. The rule that never changes: if Retry-After exists, honor it; your backoff should never be more aggressive than the server's instruction. Two distinct limits hide behind the same status code: Request-rate limits — \"you sent too many calls\". Fixed by pacing and concurrency caps. Token-rate limits — \"your calls were too big\". Fixed by shrinking prompts, reducing max_tokens , or splitting work across smaller requests. A single 60k-token prompt can trip a token limit on its first call, at one request per second. Exponential backoff with jitter — the correct retry loop Blind retrying is how you turn a brief rate limit into a self-inflicted outage. If a thousand clients retry simultaneously after a one-second sleep, you have merely moved the burst. The fix is exponential backoff with jitter : delay = min(cap, base * 2^attempt) + random(0, jitter) Concretely, with base = 0.5s , cap = 20s , and full jitter: Attempt Base delay With full jitter (range) 1 0.5 s 0 – 0.5 s 2 1 s 0 – 1 s 3 2 s 0 – 2 s 4 4 s 0 – 4 s 5 8 s 0 – 8 s 6+ 16 s → capped at 20 s 0 – 20 s Rules that separate a working retry loop from a harmful one: Only retry retryable failures. 429 , 500 , 502 , 503 , 504 and network timeouts qualify. 4xx client errors ( 400 , 401 , 403 , 404 , 422 ) do not — retrying a bad request just burns budget and buries the real error. Cap the attempts. Five to seven tries is plenty; beyond that you are queueing work that will be stale when it runs. Respect Retry-After over your own curve when the header is present. Add jitter to every sleep , including the first — synchronized clients are the root cause of retry storms. Give up loudly. After the final attempt, surface the original status and request id and let the caller decide. Idempotency: don't double-charge yourself A retry that succeeds twice is worse than one that fails. LLM generation is usually side-effect-free, but the cost is a side effect — two completed calls mean two bills. Two mitigations: Travel with a request id. Send a stable Idempotency-Key per logical operation. A gateway that honors it returns the first result instead of regenerating. Where it is not honored, dedupe on your side. Treat user-visible actions as the boundary. If the retry is for one chat turn, cancel the abandoned call so you stop paying for tokens nobody will read. Retries also interact badly with streaming . As covered in a previous post on streaming vs non-streaming responses, a streaming call can return 200 OK and then deliver an error or a rate-limit signal inside the SSE stream. If your retry logic only inspects the HTTP status, a failed stream looks like a success. Check for a clean [DONE] sentinel before deciding the call succeeded. The patterns that stop 429s from becoming outages Retry loops are a patch. Real resilience comes from the layers around the call: a client-side token bucket to smooth your send rate, a concurrency cap to bound in-flight requests, a queue with backpressure for bursty user-facing load, and request coalescing to deduplicate identical prompts. Two higher-order patterns matter most: Pattern What it does When to use it Client-side token bucket Smooths your send rate to stay under the limit Steady pipelines with predictable load Concurrency cap Bounds in-flight requests; the rest wait Fan-out jobs (batch embedding, bulk summarisation) Queue with backpressure Buffers work and sheds when full User-facing systems under bursty load Request coalescing Deduplicates identical prompts into one call Many users asking the same question Circuit breaker Stops calling a failing dependency for a cooldown Upstream-wide incidents Multi-provider failover Routes to a healthy model/provider when one is limited Products with more than one vendor key The last row is the one most teams under-invest in. If all traffic goes through a single provider key, a provider-side limit is a hard outage. If you route through one OpenAI-compatible gateway , failover becomes a config change rather than a new SDK integration — the same POST /v1/chat/completions , a different model string. Fallback to a cheaper lane is often the fastest recovery Worth internalizing: when a premium model is rate limited, the immediate need is usually a usable answer , not the best answer . A capacity-strapped frontier model can fall back to a cheaper, higher-throughput sibling and still ship value. On PalmAPI, list prices (standard group, USD per 1M tokens, verified official base rates) span a wide band, so a fallback lane is almost always available at a fraction of the cost: Model Input ($/1M) Output ($/1M) Role in a fallback chain qwen3.7-flash 0.03 0.12 Cheapest first fallback for tolerant work glm-5.3-flash 0.12 0.42 High-volume downgrade target gpt-5.6-luna 0.20 1.20 Cheap long-context summarisation deepseek-v4.1-flash 0.30 1.20 Drafts, extraction, classification minimax-m2.5 0.30 1.20 Balanced mid-cheap option grok-4.6 2.00 6.00 Mid-tier general fallback claude-sonnet-5 2.00 10.00 Long-form writing, code review gpt-5.4 2.50 15.00 Strong general-purpose premium gpt-5.6-sol 5.00 30.00 Frontier final pass — the lane you fall back from A pragmatic chain: try the premium model, and on a rate limit or a sustained 5xx , drop one tier to a mid model, then to a cheap flash model, and finally surface a structured error. Because every lane speaks the same OpenAI-compatible schema, the fallback is a model swap plus a retry — no second SDK, no second auth flow. Two guardrails keep this honest: publish which model actually answered in your response metadata, and alert when the fallback rate spikes — a sudden jump usually means your primary provider is degrading. A minimal, correct client in practice Putting it together, a defensible client does the following per call site: Read Retry-After and the x-ratelimit-* headers first . Classify the failure: retryable ( 429 / 5xx /timeout) or terminal ( 4xx ). Retry with exponential backoff plus jitter , bounded to a small attempt count, and never faster than the server's Retry-After . Attach an idempotency key so a successful retry does not double-bill. On repeated rate limits, fail over to a cheaper lane rather than hammering the same model. Cancel abandoned streaming calls so you stop paying for unread tokens. Emit telemetry: status, model used, attempt count, and latency per attempt. None of this is exotic. It is the difference between a client that treats 429 as a crash and one that treats it as a normal traffic condition to be routed around. If you want to practice the whole pattern — header inspection, backoff, and a model downgrade chain — without provisioning keys for five vendors separately, PalmAPI is an OpenAI-compatible gateway: one base URL, one key, and per-group lanes at different price points, so swapping a rate-limited frontier model for a cheap flash sibling is a one-line change. Model coverage and the current lane pricing are published at https://palmapi.com/pricing . Rate limits are not an edge case. They are the steady state of any LLM feature that grows. Build for them on day one, and the dashboard stays green when traffic doubles.",
+            "url": "https://dev.to/xsgunfzqkobl/how-to-handle-rate-limits-429-when-calling-llm-apis-1e6l",
+            "source": "DEV Community",
+            "category": "intelligence_artificielle",
+            "tags": [
+                "anthropic",
+                "developpement",
+                "llm",
+                "openai",
+                "programmation",
+                "web"
+            ],
+            "published_at": "2026-12-28T03:59:14+00:00",
+            "collected_at": "2026-12-28T04:05:59.296008+00:00"
+        },
+        {
+            "id": "93340e87fe3a6f2261392c753ffa3ded7fb35cec00e24b8408d8793fd4515ab1",
+            "title": "Why does the simple RGB to CMYK formula give the wrong colors?",
+            "description": "Feed the usual RGB to CMYK formula two blacks that no eye can tell apart: [0, 0, 0] formula 0/0/0/100 = 100% profile 73/71/64/87 = 294% [1, 0, 0] formula 0/100/100/100 = 300% profile 72/71/64/86 = 293% One step of red, and the formula goes from one ink to three times as much ink. The ICC profile on the right hardly notices. The arithmetic is correct in both rows. The formula is wrong because it answers a question about numbers, and printing is a question about ink on paper. K = 1 - max(R, G, B) C = (1 - R - K) / (1 - K) M and Y the same way, with G and B Six colors, two answers Below, the middle column is what the formula's ink values look like when a CMYK profile interprets them. The right column is what the profile itself would choose. The profile is Generic CMYK Profile, which ships with macOS. It describes a general-purpose press rather than any particular one, so treat the exact values as an example. RGB Formula C/M/Y/K ΔE Profile C/M/Y/K ΔE Best mix found, ΔE bright blue 10, 92, 255 96/64/0/0 11.0 79/51/0/0 7.8 7.6 sky blue 56, 189, 248 77/24/0/3 15.1 55/11/0/0 5.9 4.7 bright green 0, 230, 118 100/0/49/10 31.3 47/0/51/0 13.4 11.9 hot pink 255, 45, 149 0/82/42/0 12.4 2/80/5/0 5.9 5.1 navy 30, 42, 90 67/53/0/65 5.7 93/83/13/31 1.6 0.0 brick 165, 72, 47 0/56/72/35 6.1 14/77/87/17 1.1 0.0 ΔE is CIEDE2000, the distance from the original screen color. Around 1 is hard to see side by side; above 5 is obvious. Two different failures are mixed together here. Navy and brick are perfectly printable, and the formula still misses them. That is the formula's fault. Bright green is out of reach for everybody. Where the ink runs out The last column comes from ignoring conversion altogether. The script tries thousands of ink mixes, asks the profile what each one looks like, and refines around the closest. For bright blue it gets to 7.6, against 7.8 for the profile's own answer. The search found no better blue in there. Full-strength colors around the hue wheel show where the walls are: hue profile C/M/Y/K ΔE 0 0/84/94/1 6.9 red 60 6/0/69/0 8.4 yellow 120 42/0/60/0 18.3 green 180 40/0/14/0 13.8 cyan 240 88/68/0/0 17.0 blue 300 31/59/0/0 19.1 magenta Even cyan and magenta are out of range, though they share their names with two of the inks. RGB 0, 255, 255 is a glowing color, and cyan ink is not. Over an even grid of 5,832 sRGB colors, 47% of the profile's results are more than ΔE 5 from the original. For the formula it is 86%. The grid counts saturated colors as generously as quiet ones, so a normal photo would do better than either figure. What the formula was never told Which inks. It assumes cyan ink absorbs red light and nothing else. Real cyan absorbs some green and blue as well. In this profile, 100% cyan plus 100% magenta, the formula's answer for pure blue, is a dark violet: Lab 22, 18, -45, where the screen blue is 29, 68, -112. How dots behave on paper. 50% ink does not look like half of full ink, because dots spread. That is one reason sky blue comes out too heavy: the formula asks for 77% cyan where the profile needs 55%. How much ink the paper can hold. The formula has no limit and can reach 300%. A press condition does have one. The registered Japan Color 2011 Coated profile lists a total area coverage of 350% and a maximum black of 80%, and other conditions set other values. What to do with an impossible color. Something has to give, and ICC calls the policy a rendering intent. Absolute colorimetric turns the bright blue into 72/44/0/0 here, relative colorimetric into 79/51/0/0. Perceptual and relative gave identical results with this profile, which can happen, so don't expect switching between them always to do something. None of these can be patched into the formula with a constant. The profile holds measured or modelled answers in lookup tables, and that is the part you need. Pillow has a third answer Image.convert(\"CMYK\") looks like the obvious way to do this in Python. In Pillow 13.0.0 it is even simpler than the formula: C, M and Y are 255 minus R, G and B, and K is always 0. That held for all 5,832 colors in the grid. So black text becomes 100/100/100/0, three inks and no black. It opens fine and looks plausible, which makes it easy to ship by accident. Use ImageCms instead: import numpy as np from PIL import Image , ImageCms PRESS = \"/System/Library/ColorSync/Profiles/Generic CMYK Profile.icc\" REL = ImageCms . Intent . RELATIVE_COLORIMETRIC srgb , lab = ImageCms . createProfile ( \"sRGB\" ) , ImageCms . createProfile ( \"LAB\" ) to_ink = ImageCms . buildTransform ( srgb , PRESS , \"RGB\" , \"CMYK\" , REL ) ink_to_lab = ImageCms . buildTransform ( PRESS , lab , \"CMYK\" , \"LAB\" , REL ) rgb_to_lab = ImageCms . buildTransform ( srgb , lab , \"RGB\" , \"LAB\" , REL ) def formula ( r , g , b ) : k = 1 - max ( r , g , b ) / 255 if k == 1 : return 0 , 0 , 0 , 255 return tuple ( round ( ( 1 - v / 255 - k ) / ( 1 - k ) * 255 ) for v in ( r , g , b ) ) + ( round ( k * 255 ) , ) def seen ( mode , value , transform ) : L , a , b = ImageCms . applyTransform ( Image . new ( mode , ( 1 , 1 ) , value ) , transform ) . tobytes ( ) return round ( L / 2.55 ) , int ( np . uint8 ( a ) . astype ( np . int8 ) ) , int ( np . uint8 ( b ) . astype ( np . int8 ) ) for rgb in [ ( 10 , 92 , 255 ) , ( 0 , 230 , 118 ) , ( 30 , 42 , 90 ) ] : via_formula = formula ( * rgb ) via_profile = tuple ( ImageCms . applyTransform ( Image . new ( \"RGB\" , ( 1 , 1 ) , rgb ) , to_ink ) . tobytes ( ) ) print ( \"screen \" , rgb , \"Lab\" , seen ( \"RGB\" , rgb , rgb_to_lab ) ) for name , ink in ( \"formula\" , via_formula ) , ( \"profile\" , via_profile ) : print ( name , [ round ( v / 2.55 ) for v in ink ] , \"Lab\" , seen ( \"CMYK\" , ink , ink_to_lab ) ) screen (10, 92, 255) Lab (44, 30, -88) formula [96, 64, 0, 0] Lab (36, -3, -43) profile [79, 51, 0, 0] Lab (44, -2, -37) screen (0, 230, 118) Lab (81, -67, 41) formula [100, 0, 49, 10] Lab (52, -53, -6) profile [47, 0, 51, 0] Lab (74, -29, 18) screen (30, 42, 90) Lab (18, 8, -31) formula [67, 53, 0, 65] Lab (19, 3, -18) profile [93, 83, 13, 31] Lab (19, 6, -27) Pass your printer's .icc file as PRESS . On Linux or Windows you need to supply one anyway, since the path above only exists on a Mac. buildTransform defaults to the perceptual intent, so name the intent if you want results you can repeat. Pillow's Lab images are 8-bit, so differences of a single unit mean nothing. The formula still has honest uses: a color picker, a teaching example, a placeholder value. For anything that will meet ink, look at the plates. Layout tools can show them one at a time; in the osFoundry Design Editor it is View > Separations Preview. Example poster, magenta plate only, shown in grey: the darker the area, the more ink. The blue background is carrying far more magenta than most people expect.",
+            "url": "https://dev.to/bestaitool/why-does-the-simple-rgb-to-cmyk-formula-give-the-wrong-colors-10a4",
+            "source": "DEV Community",
+            "category": "linux",
+            "tags": [
+                "developpement",
+                "linux",
+                "macos",
+                "programmation",
+                "python",
+                "web",
+                "windows"
+            ],
+            "published_at": "2026-12-28T03:58:51+00:00",
+            "collected_at": "2026-12-28T04:05:59.296720+00:00"
+        },
+        {
+            "id": "750832049f61cbeef9f8164d6b748d46e6bf3f44ba677952e9ad6521bbdc5d7d",
+            "title": "The La Bamba N-train template: a two-seat photo guide for a 15-second clip",
+            "description": "Some AI video trends need a whole camera crew. The La Bamba N-train clip needs one photo, plus a second if you have a friend who can laugh on cue. That low barrier is why the format keeps showing up in group chats, and why it is a good first project if you are testing a template-based studio. Here is how I would plan the shot before uploading anything. What the reference clip actually is The template recreates a 15-second vertical shot inside a New York N train. The bench is orange, the rollsign shows Astoria / Ditmars Blvd and Coney Island with a yellow N bullet, and the camera stays in one continuous take. On the left, a rider sings La Bamba with his fists up; on the right, another passenger laughs and claps. Your photos replace the two riders. The train, the sway and the timing stay fixed. That is useful because you do not have to write a prompt describing a subway car or guess how the camera should move. Cast the left seat first Photo 1 is required and becomes the left-seat singer. Pick a photo where the person is facing the camera, visible from at least the chest up, with a normal expression or an open-mouth singing look. Avoid heavy motion blur; the template already supplies movement. Photo 2 is optional and becomes the right-seat passenger. The role is mostly reaction: laughing and clapping along. A relaxed, smiling portrait works better than a posed action shot. If you leave slot two empty, the original red-haired passenger stays beside your singer, which is a perfectly good way to test the template with a single photo. Match the frame Both photos should have similar lighting and camera height. One bright window portrait next to a dim indoor shot tends to look cut out when the render places them on the same bench. A plain background also helps because the model only needs to keep the face and shoulders. Check the output settings and cost The clip is 15 seconds at 9:16 vertical in a single continuous take. The current resolution prices on the page are: Resolution Credits 480p 1,200 720p 2,800 1080p 6,600 The render price is the same whether you cast one person or two. One-time credit packs start at $9.90 and do not expire; a monthly subscription is optional. The page displays the exact estimate before you render, so there is no surprise after you click. Audio and posting notes The download includes the reference clip's La Bamba singalong audio. If you plan to use another track, mute the clip in CapCut, TikTok or your editor and add a licensed version. Template audio is intended for personal entertainment and non-commercial sharing, so do not drop the raw template clip into a paid ad. Label the result as AI-generated when you post it, and only use photos of adults who agreed to appear. A quick workflow Choose the singer photo first and crop it so the face sits in the upper half. Add a second photo only if it has similar light. Run a 480p test to check how the two faces sit on the bench. Move to 720p or 1080p once the cast looks right. You can see the reference clip, seat map and live credit quote on the La Bamba AI Video Generator page. Two clear photos and one continuous take are enough for a complete scene.",
+            "url": "https://dev.to/feng_tom_544/the-la-bamba-n-train-template-a-two-seat-photo-guide-for-a-15-second-clip-2135",
+            "source": "DEV Community",
+            "category": "developpement",
+            "tags": [
+                "developpement",
+                "programmation",
+                "web"
+            ],
+            "published_at": "2026-12-28T03:58:43+00:00",
+            "collected_at": "2026-12-28T04:05:59.297064+00:00"
+        },
+        {
+            "id": "9b8c691edccb6bdfa531cf53fc70c09864833e24db01a7184cf0b336ecbecc4b",
+            "title": "Sleeping 10 Seconds Between Photos Gave 6,912 a Day, Not 8,640: Why a Python Time-Lapse Loop Drifts",
+            "description": "A loop that takes a photo, sleeps ten seconds and goes round again does not take a photo every ten seconds. It takes one every ten seconds plus however long the photo took. With a network camera that needs two and a half seconds to answer, that comes to 6,912 photos in a day. The plan was 8,640. No error appears, and the folder looks fine. The trouble starts when something assumes the spacing: a time-lapse with a clock drawn on it, two cameras shown side by side, or a script that works out when photo 3000 was taken by multiplying. Below is how far off it gets, a loop that keeps to its schedule, what that loop should do when the camera hangs, and a test that covers an hour in a few milliseconds. The days and hours here are simulated, with photo times I made up. One short run uses the real clock. All the Python scripts printed the same thing on 3.10.12, 3.14.11 and 3.15.3. A day in no time Waiting a day to count photos is slow, so the loops take their clock as an argument. pretend.py supplies one that moves when somebody sleeps or a photo is being taken: class Clock : \"\"\"Time that moves only when somebody sleeps or a photo takes a while.\"\"\" now = 0.0 def monotonic ( self ) : return self . now def sleep ( self , seconds ) : self . now += seconds class Camera : \"\"\"`cost(n)` is how many seconds photo n takes. Remembers when each one began.\"\"\" def __init__ ( self , clock , cost ) : self . clock , self . cost , self . began = clock , cost , [ ] def shoot ( self ) : self . began . append ( self . clock . monotonic ( ) ) self . clock . sleep ( self . cost ( len ( self . began ) - 1 ) ) loops.py holds three versions. This is the usual one: def plain ( shoot , clock , every , until ) : while clock . monotonic ( ) < until : shoot ( ) clock . sleep ( every ) day.py runs it from midnight to midnight with four different photo times. For each it prints the count, and compares two answers for photo 3000: the time you get by multiplying, and the time it really began. from loops import plain from pretend import Camera , Clock def hms ( s ) : s = round ( s ) return f \"{s // 3600:02}:{s // 60 % 60:02}:{s % 60:02}\" DAY = 24 * 60 * 60 print ( \"each photo photos photo 3000 by count really taken\" ) for cost in ( 0 , 0.5 , 2.5 , 4 ) : clock = Clock ( ) cam = Camera ( clock , lambda n : cost ) plain ( cam . shoot , clock , 10 , DAY ) print ( f \"{cost:4} s {len(cam.began):6} {hms(3000 * 10)}\" f \" {hms(cam.began[3000])}\" ) $ python3 day.py each photo photos photo 3000 by count really taken 0 s 8640 08:20:00 08:20:00 0.5 s 8229 08:20:00 08:45:00 2.5 s 6912 08:20:00 10:25:00 4 s 6172 08:20:00 11:40:00 At zero seconds the loop is right, so a trial run with a stand-in photo that returns at once looks fine. At half a second it loses 411 photos a day. At two and a half it loses 1,728, and a clock drawn from the photo number is more than two hours slow by mid-morning. Rows two and three could be two cameras in one house, started together. Their photos numbered 3000 are an hour and forty minutes apart. Put those side by side and you are not looking at the same morning. If the photo time changes, the error does too. A camera may need longer after dark, or when the Wi-Fi is busy, so you cannot repair the old numbers afterwards by assuming a steady 12.5 seconds. Sleeping until, not sleeping for The fix is to work out when each photo is due, counted from the start, and sleep for whatever is left: def by_slot ( shoot , clock , every , until ) : start = clock . monotonic ( ) slot = 0 while start + slot * every < until : clock . sleep ( max ( 0 , start + slot * every - clock . monotonic ( ) ) ) shoot ( ) slot += 1 A photo that takes 2.5 seconds is followed by a sleep of 7.5. One that takes 4 is followed by 6. The photo time no longer reaches the total. Here are both against the real clock, with a stand-in photo of 0.05 seconds and an interval of 0.2, so that it finishes while you watch: import time from loops import by_slot , plain def shoot ( ) : began . append ( time . monotonic ( ) ) time . sleep ( 0.05 ) for loop in ( plain , by_slot ) : began = [ ] loop ( shoot , time , 0.2 , time . monotonic ( ) + 10 ) print ( loop . __name__ , len ( began ) , \"photos in 10 seconds\" ) $ python3 real.py plain 40 photos in 10 seconds by_slot 50 photos in 10 seconds Two details in by_slot matter over a long run. It multiplies from start each time. A shorter version, time.sleep(10 - elapsed) , measures the photo and subtracts it. That is much better than nothing, but it leaves out the time between one measurement and the next, and it leaves out the sleep's own error. The Python documentation for time.sleep says \"The suspension time may be longer than requested by an arbitrary amount, because of the scheduling of other activity in the system.\" Those bits are small and they all point the same way. Counting from the start, a late photo is late once and the next one is back on time. It also guards the sleep with max(0, ...) . If a photo overruns its slot, the time left is negative, and time.sleep raises ValueError for a negative number. When the camera hangs Now the loop has a schedule, so it can fall behind it. Suppose the third photo gets stuck for 35 seconds before the camera answers: from loops import by_slot , by_slot_skipping , plain from pretend import Camera , Clock def stuck ( n ) : return 35 if n == 2 else 2.5 for loop in ( plain , by_slot , by_slot_skipping ) : clock = Clock ( ) cam = Camera ( clock , stuck ) missed = loop ( cam . shoot , clock , 10 , 100 ) print ( f \"{loop.__name__:17}\" , * ( f \"{t:g}\" for t in cam . began ) ) print ( \"missed slots:\" , missed ) $ python3 hang.py plain 0 12.5 25 70 82.5 95 by_slot 0 10 20 55 57.5 60 62.5 70 80 90 by_slot_skipping 0 10 20 60 70 80 90 missed slots: [3, 4, 5] The numbers are the seconds at which each photo began. plain carries on from wherever it is. After the hang, everything has moved. by_slot tries to catch up. It takes four photos in a burst, from 55 to 62.5, and is back on schedule at 70. The count is right, but the photo due at 30 shows the yard at 55. It also sends a camera that has only now recovered a run of requests with no pause. by_slot_skipping accepts that three slots are gone. It waits for the next one, at 60, and tells you which it missed. For photos I would use the third. You cannot go back and photograph the moment that passed. Here it is: import math def by_slot_skipping ( shoot , clock , every , until ) : start = clock . monotonic ( ) slot , missed = 0 , [ ] while start + slot * every < until : clock . sleep ( max ( 0 , start + slot * every - clock . monotonic ( ) ) ) shoot ( ) due = math . ceil ( ( clock . monotonic ( ) - start ) / every ) following = max ( slot + 1 , due ) missed += range ( slot + 1 , following ) slot = following return missed math.ceil finds the first slot that is not in the past. The max with slot + 1 stops a very quick photo from being taken twice in the same slot. Catching up suits jobs where no round may be dropped, such as working through a numbered batch of files. Use the slot number for the file name or the drawn clock, and not a count of photos. After a miss the count is behind and the slot is still right. Better still, write down the time you read just before the photo. When each photo is too slow There is a case no loop can fix. If a photo takes 12 seconds and you ask for one each 10, the three versions fail in three ways over an hour: $ python3 slow.py plain 164 photos, last one began at 3586 s by_slot 360 photos, last one began at 4308 s by_slot_skipping 180 photos, last one began at 3580 s slow.py is hang.py with a photo time of 12 and an end time of 3600, printing a count, so I have left it out. plain takes one every 22 seconds. by_slot takes all 360, back to back, and starts the last one almost twelve minutes after the hour ended. by_slot_skipping misses each second slot, so it settles at one every 20 seconds. That is half of what you asked for, lost to an overrun of two seconds. The skipping loop does at least say so. If the missed list grows by one on each round, raise the interval above the slowest photo you have measured, or ask for a smaller picture. Which clock to pass in In a real script, clock is the time module, as in real.py . The loops use time.monotonic() , which the same documentation describes as \"a clock that cannot go backwards\" and which does not move when the computer's clock is corrected. With time.time() , a correction of one hour forward would make 360 slots look missed. Two limits come with that choice: It says nothing about the time of day. Slots are counted from when the script started. If you want photos at exactly 12:00:00, 12:00:10 and so on, sleep until the next round ten seconds once, before the loop. For naming files across a clock change, I wrote about the hour that happens twice . On Linux it does not count time spent suspended. A laptop that sleeps from 1:00 to 5:00 resumes its slots as if those four hours had not happened. A machine that runs a camera should not be suspending anyway, but check the setting. If the script is restarted, the slots start again from zero. Photos named by slot would then overwrite the first set, so put the start time in the folder name. The same thing in a shell script while true; do ./photo.sh; sleep 10; done has the same fault for the same reason. So does watch in its default mode. I left a command that takes a quarter of a second running under watch -n 1 for about 20 seconds, and it started 17 times. With watch -p -n 1 it started 21 times, the first being at zero. That was procps-ng 3.3.17 on Linux, whose help text for -p promises an attempt and no more. To find loops worth a look: grep -rnE \"sleep\\(|sleep [0-9]\" --include= '*.py' --include= '*.sh' . Most of what this turns up will be fine. A pause between retries should be a pause. The ones to change are where somebody later treats the number as a rate. A test With the clock passed in, a test can cover an hour, and can make the camera misbehave on cue: import pytest from loops import by_slot_skipping from pretend import Camera , Clock def run ( cost , until ) : clock = Clock ( ) cam = Camera ( clock , cost ) missed = by_slot_skipping ( cam . shoot , clock , 10 , until ) return cam . began , missed @pytest . mark . parametrize ( \"cost\" , [ 0 , 2.5 , 9.5 ] ) def test_hour_has_360_photos ( cost ) : began , missed = run ( lambda n : cost , 3600 ) assert began == [ n * 10 for n in range ( 360 ) ] and missed == [ ] def test_one_hang_costs_only_its_own_slots ( ) : began , missed = run ( lambda n : 35 if n == 2 else 2.5 , 100 ) assert missed == [ 3 , 4 , 5 ] assert began == [ 0 , 10 , 20 , 60 , 70 , 80 , 90 ] On pytest 9.2.0 all four pass. Put the plain loop in its place and three fail. The one that still passes is the photo that takes no time at all, so a test with an instant stand-in would have approved the original. For photos you already have, compare the count with the plan. Seconds covered, divided by the interval, should be close to the number of files. If you have fewer, go by the files' own times and ignore their numbers. What I did not test A real camera. The photo times are ones I picked. Time ten of yours, once by day and once after dark. A full day on the real clock. The real run lasted ten seconds. The day is arithmetic done by a pretend clock. Suspending a computer. That limit is from the documentation, which lists a separate Linux clock that does include suspended time. Sources. The quoted words are from the Python documentation for the time module. The numbers are from running the scripts. I run into timing questions because I make Background Camera RemoteStream on Google Play , an Android app that records with the screen off. None of the scripts here need it. Before you trust a time-lapse to show when something happened, count its frames.",
+            "url": "https://dev.to/superfunicular/sleeping-10-seconds-between-photos-gave-6912-a-day-not-8640-why-a-python-time-lapse-loop-drifts-4m5m",
+            "source": "DEV Community",
+            "category": "linux",
+            "tags": [
+                "android",
+                "developpement",
+                "linux",
+                "programmation",
+                "python",
+                "rust",
+                "web",
+                "wifi"
+            ],
+            "published_at": "2026-12-28T03:58:42+00:00",
+            "collected_at": "2026-12-28T04:05:59.298150+00:00"
+        },
+        {
+            "id": "3903b1fc572da69eafde00c89f8ddf8b069f6ce2a6a4fc48150c09c8146df366",
+            "title": "When FRP Pultrusion Dimensions Change After Mold Maintenance: A First Article Inspection Case",
+            "description": "A customer sent us an email. Attached were two drawings that did not seem to match. One was the drawing they had been using for previous orders. The other was the first article inspection report we had just sent them. The customer had circled several dimensions and asked a straightforward question: \"Why have the dimensions changed? We never approved a drawing revision.\" I read the email twice. The drawing had not changed. But the dimensions of the newly produced FRP profile were outside the specified tolerance, and the customer had every reason to question the result. This happened after routine mold maintenance. What happened after the mold was serviced? In FRP pultrusion, the mold is exposed to continuous friction, heat, and pressure during production. Over time, the cavity surface can wear, deposits can build up, and the surface finish may deteriorate. Periodic maintenance is necessary. It may include cleaning, inspection, and polishing of the mold cavity. The problem is that polishing is not always dimensionally neutral. Even when the purpose is simply to restore the cavity surface, a small amount of material may be removed. For example, in a hypothetical maintenance record, polishing could enlarge the cavity by approximately 0.05–0.10 mm on one side. That sounds like a very small change. However, when the mold controls the final cross-sectional dimensions of FRP pultruded profiles , even a small change in cavity geometry can affect the finished product. The actual effect depends on the mold geometry, the direction of polishing, and the material's curing and shrinkage behavior. There is another factor that is easy to overlook: shrinkage compensation. FRP materials do not behave exactly like metals during production. The resin system, fiber content, curing conditions, and production parameters all influence dimensional stability. When a mold is manufactured, its cavity dimensions are designed with material shrinkage in mind. If the cavity is polished or its geometry changes, the original shrinkage compensation values may no longer be accurate. They need to be checked and recalibrated. The first article inspection told us where the problem was We did not want to argue about whether the drawing was correct or whether the customer had misunderstood the report. We went back to the measurements. The first step was to review the first article's CMM (Coordinate Measuring Machine) inspection report and compare every relevant measurement against the customer's original drawing. Here is a simplified example using illustrative values: Original drawing specifications: • Profile width: 50.00 ± 0.20 mm • Wall thickness: 12.00 ± 0.15 mm First article CMM results: • Measured width: 50.23 mm • Measured wall thickness: 12.19 mm The width exceeded the upper tolerance limit of 50.20 mm by 0.03 mm. The wall thickness also exceeded its upper limit of 12.15 mm by 0.04 mm. These were not drawing revisions. They were measurement deviations. That distinction matters. A drawing defines what the customer has approved. A CMM report tells us whether the manufactured part meets those requirements. If the two do not match, we need to investigate the manufacturing process rather than assume the drawing has changed. We also reviewed the mold maintenance records, including the areas that had been polished, the amount of material removed, and the dimensional inspection results before and after maintenance. This helped us connect the dimensional deviations with the changes in the mold cavity. Why mold maintenance should always trigger a dimensional review There is a common misunderstanding in manufacturing: if a mold has only been cleaned or polished, production can continue using the previous process settings. That assumption can create problems. For FRP pultrusion, several factors need to be considered after mold maintenance: 1. Cavity dimensions The cavity should be measured after polishing, especially in areas that directly control profile width, height, wall thickness, and corner geometry. Do not rely only on visual inspection. A surface may look better while its dimensions have changed. 2. Shrinkage compensation The original compensation values should be reviewed against the current cavity measurements and the actual dimensions of the finished profile. If the mold geometry has changed, keeping all previous compensation values without verification may lead to repeated dimensional deviations. 3. Production conditions Pulling speed, curing temperature, resin behavior, fiber arrangement, and other process conditions can influence the final dimensions. A dimensional problem after maintenance does not automatically mean polishing is the only cause. The production parameters should also be checked. 4. First article approval The first article after maintenance should be treated as a new verification point. Before mass production resumes, the profile should be measured against the latest approved drawing. Where necessary, the process should be adjusted and another first article should be inspected. What should the manufacturer and customer agree on? From the manufacturer's side, we should not send a first article report and expect the customer to accept unexplained deviations. From the customer's side, it is equally important to make sure both parties are working from the same drawing revision. A few things should be confirmed: • The drawing revision and dimensional tolerances are clearly identified. • Mold maintenance records are retained. • Dimensional changes after maintenance are documented. • The first article CMM report is compared with the approved drawing. • Any proposed dimensional or tooling change is communicated and approved before mass production. There is also one point worth emphasizing: a manufacturer should never change a customer's approved product dimensions simply because the mold has been serviced. If the finished profile no longer meets the drawing, the manufacturer must investigate, correct the process, and obtain customer approval if a design or specification change is genuinely required. One practical lesson from this incident Mold maintenance is not just a maintenance activity. For FRP pultrusion, it can also be a dimensional control point. A mold that looks cleaner and smoother does not necessarily produce a profile with the same dimensions as before. My recommendation is simple: after every mold polishing or repair operation that may affect the cavity geometry, measure the mold, review the shrinkage compensation values, and inspect the first article with a CMM before releasing the profile for regular production. It is much easier to explain a documented dimensional change before shipment than to explain an unexpected deviation after the customer has received the parts.",
+            "url": "https://dev.to/evanpierce/when-frp-pultrusion-dimensions-change-after-mold-maintenance-a-first-article-inspection-case-2bic",
+            "source": "DEV Community",
+            "category": "developpement",
+            "tags": [
+                "developpement",
+                "programmation",
+                "web"
+            ],
+            "published_at": "2026-12-28T03:58:31+00:00",
+            "collected_at": "2026-12-28T04:05:59.298911+00:00"
+        },
+        {
+            "id": "fc35c10c4754d8c196f85a49a856db389c56b774e363e25526343d172a98a691",
+            "title": "Implementing MCP 2025-11-25 Streamable HTTP (Batch Arrays, prompts/list, and SSE 405) on Cloudflare Workers Free Tier",
+            "description": "Most MCP tutorials stop at a local stdio script or a naive POST /mcp handler that breaks the moment Claude Desktop, Cursor, VS Code, or the official MCP Inspector connects over Streamable HTTP. While upgrading our unified 13-gateway Cloudflare Workers MCP router ( api.webinstudio.co.kr/mcp ) to MCP 2025-11-25 this week, five exact protocol edge cases bit real clients until we fixed them cleanly: 1. CORS Preflight Must Explicitly Allow Mcp-Protocol-Version After initialize , MCP 2025-11-25 clients attach Mcp-Protocol-Version: 2025-11-25 on every request. If your edge router omits it from Access-Control-Allow-Headers , browser-based inspectors and web IDE clients fail on preflight OPTIONS /mcp . export const CORS_HEADERS = { \"Access-Control-Allow-Origin\" : \"*\" , \"Access-Control-Allow-Methods\" : \"GET, POST, OPTIONS\" , \"Access-Control-Allow-Headers\" : \"Content-Type, Authorization, X-Webin-Api-Key, Mcp-Protocol-Version, PAYMENT-SIGNATURE, X-PAYMENT\" , \"Access-Control-Expose-Headers\" : \"Mcp-Protocol-Version, X-Webin-Trial-Remaining, PAYMENT-REQUIRED, PAYMENT-RESPONSE\" , } ; 2. GET /mcp Must Return 405 for Pure SSE Probes, Not 200 JSON A stateless Cloudflare Worker without Durable Objects cannot hold open Server-Sent Events streams. Per the MCP Streamable HTTP spec, if a client sends GET /mcp with Accept: text/event-stream (without application/json ), returning 200 application/json causes strict SDK transports to fail trying to parse JSON as an SSE frame. The clean hybrid solution: return 405 Method Not Allowed for SSE probes, and a helpful discovery JSON card for browsers and curl : if ( request . method === \"GET\" ) { const accept = ( request . headers . get ( \"Accept\" ) || \"\" ) . toLowerCase ( ) ; if ( accept . includes ( \"text/event-stream\" ) && ! accept . includes ( \"application/json\" ) ) { return new Response ( null , { status : 405 , headers : { . . . CORS_HEADERS , Allow : \"POST, OPTIONS\" , Vary : \"Accept\" } , } ) ; } return Response . json ( { name : \"webinstudio-unified-mcp-gateway\" , protocolVersion : \"2025-11-25\" , toolsCount : 14 , promptsCount : 3 , } , { headers : { . . . CORS_HEADERS , Vary : \"Accept\" } } ) ; } 3. JSON-RPC Notifications Must Return 202 Accepted (Empty Body) Clients immediately send notifications/initialized (no id field) right after handshake. Returning a JSON-RPC error or { result: null } confuses strict transports. Any notification or message lacking an id should return HTTP 202 Accepted with an empty body. 4. JSON-RPC Batch Arrays + Safe prompts/list & prompts/get Clients increasingly send batched arrays like [ping, notifications/initialized, tools/list] . Evaluating each item cleanly, filtering out notification responses, and returning 202 if the entire batch was notifications keeps single-round-trip latency under 50ms at the edge. Exposing prompts/list and prompts/get (serializing user arguments via JSON.stringify(...) so quotes never break prompt templates) gives IDE users instant slash workflows ( audit_repo_cves , grade_security_headers , check_llm_failover ) right after install. 5. Dual-Rail Monetization Without Breaking Agent Loops On 402 or commercial-only 403 tool calls, returning HTTP 200 with MCP's structured { result: { isError: true, content: [...] } } plus a machine-readable x402 Base USDC fallback object stops IDE transports from crashing and lets autonomous agents auto-pay per call ($0.005-$0.05 USDC on Base Mainnet) or swap in a free 25-call trial key. Test It Live (Zero Key Needed to Inspect Discovery / Free Tools) Transparency note: I operate this stateless MCP router and the companion Python/Node bridge ( webin-mcp v1.4.3 on PyPI) for developer security, SEC EDGAR, OFAC KYB, and 27-vendor cloud outage failover tools. Live portal & 1-click Cursor / VS Code / Claude Desktop / Windsurf configs: https://webin-studio-products.pages.dev Remote Stateless MCP discovery endpoint: https://api.webinstudio.co.kr/mcp PyPI CLI bridge ( uvx webin-mcp --install-skill cursor / windsurf / vscode ): https://pypi.org/project/webin-mcp/ Curious how others running stateless edge MCP servers handle Mcp-Session-Id and batch error codes — drop your setup in the comments!",
+            "url": "https://dev.to/webinstudioplugins/implementing-mcp-2025-11-25-streamable-http-batch-arrays-promptslist-and-sse-405-on-cloudflare-2jfp",
+            "source": "DEV Community",
+            "category": "intelligence_artificielle",
+            "tags": [
+                "anthropic",
+                "developpement",
+                "llm",
+                "programmation",
+                "python",
+                "web"
+            ],
+            "published_at": "2026-12-28T03:58:19+00:00",
+            "collected_at": "2026-12-28T04:05:59.299344+00:00"
+        },
+        {
+            "id": "803181db0779fc2182ae3f508871dbf730fb3393fb44746db2c93564e99c5671",
+            "title": "如何讓 Claude Code 先問再做，不要自己猜，並在 osFoundry 回答它的問題",
+            "description": "「在報名表加上提醒功能。」 這就是全部的需求，對象是一個戲劇社的志工報名頁。看起來很明確，其實至少有三件事沒決定：提醒誰、用什麼方式、什麼時候。沒人決定的話，Claude Code 就得自己決定，而你要讀 diff 才知道它選了什麼。 下面是同一個需求在兩項改動前後的樣子：一項改寫法，一項改問題出現的位置。第二項用到 osFoundry 的問題卡片，第一項在任何終端機都適用。 改之前：一句話裡藏了三個決定 沒說清楚的事 合理的猜測 猜錯的代價 提醒誰 所有報名的人 已經確認的人也被打擾 怎麼提醒 電子郵件 也許沒錯，也許社團只想要行事曆檔案，根本不需要寄送排程 什麼時候 前一天 來不及換班 中間那欄每個猜測都很合理。模糊的需求麻煩就在這裡：成品能跑、看起來也做完了，卻不是你要的。 Claude Code 其實有提問的方法。它的 AskUserQuestion 工具會顯示選擇題， 官方文件 說，當任務有好幾種可行做法、需要更多方向時，Claude 會呼叫它。不過任務算不算這一類，由 Claude 自己判斷。光看上面那句話，它不會知道你在意其中的差別。 改之後：同一個需求，加上可以提問的許可 Add reminders to the sign-up form. Before you change any file, ask me with AskUserQuestion about anything that would change the result: who gets a reminder, how it is sent, when. Give me 2-4 options each and say what each one costs to build. Don't ask about things you can find in the code. 每個部分各有用途。第一行是原本的需求，一字未改。「Before you change any file」把問題排在動工之前。主題清單告訴 Claude 你在哪些地方有意見。最後一行避免它問你用什麼框架，那種事它自己查得到。用中文寫也一樣有效。 如果連該列哪些主題都不確定，就反過來。Anthropic 的 最佳實務頁面 建議請 Claude 訪問你，直到它寫得出規格為止。計畫模式也有幫助，因為在你接受計畫之前不會動到任何檔案。 不想每次都打一遍，就把精簡版放進 CLAUDE.md ： ## When a request is ambiguous - If two readings would give different code, ask with AskUserQuestion before editing. - Offer 2-4 options and put the cheapest one first. - Don't ask what the repository already answers. 這是指示，不是鎖。Claude 還是可能認為需求夠清楚，直接開始做。 改之前：問題停在你沒在看的終端機裡 問了，也要你看得到才有用。Claude Code 預設會 讓問題一直開著，直到你回答 。終端機被三個視窗蓋住的話，工作就會停在那裡，直到你發現。 改之後：問題變成輸入框上方的卡片 在 osFoundry，Claude Code 可以當作聊天的模型。打開 Chat，在模型清單的 External AI 底下選 Claude Code (session) 。它用的是你電腦上的 Claude Code 和你自己的帳號。Claude 在這個聊天裡呼叫 AskUserQuestion 時，問題會以卡片出現在輸入框正上方： 範例：一個問題、三個選項的問題卡片 點一下選取，再點一下取消。把游標停在選項上可以看到說明，例如做起來要花多少工夫。按 Answer 送出選擇，Claude 就在同一輪接著做。聊天裡也會顯示一行以「Waiting for your answer:」開頭的文字，讓你知道為什麼沒有動靜。 一張卡片可以有好幾個問題。下圖第一題只能選一個，第二題可以選好幾個，從勾號就看得出來： 範例：一張卡片上有兩個問題，第一題選了一個，第二題選了兩個 沒有合適的選項，就寫在 Other 欄位。你寫的內容會取代這一題已選的選項，所以要把答案寫完整：「一週前和前一天，但星期日不要」，不要只寫「星期日不要」。 回答之後，需求變成這樣 選了「Only people who have not confirmed」、「Email」和「1 week before, 1 day before」之後，最初那句話變成： 在活動前一週和前一天，寄電子郵件給所有出席欄位空白的人。 你本來就可以一開始這樣寫，下次說不定就會。問題卡片的極限也在這裡：已經知道答案時，精確的需求比好問題更快。它真正有用的時候，是你還沒意識到有事情要決定。 什麼時候終端機比較好 如果你只開一個終端機，而且一直看著它，就留在那裡。同樣的問題會以選單出現，換地方沒有好處。卡片適合把 Claude Code 和其他聊天、筆記放在一起用，反正都在看聊天視窗的人。 兩種情況都要注意：子代理不能提問。文件說明，用 Agent 工具啟動的子代理無法使用 AskUserQuestion 。在 Claude 把工作拆開之前，先把未定的事談妥。 第一次試，可以拿最近一個不得不重做的模糊需求。加上那四行再送一次，看看問題裡有沒有包含上次出錯的地方。聊天模型的設定方式在 模型頁面 。",
+            "url": "https://dev.to/bbt-zh/ru-he-rang-claude-code-xian-wen-zai-zuo-bu-yao-zi-ji-cai-bing-zai-osfoundry-hui-da-ta-de-wen-ti-45ll",
+            "source": "DEV Community",
+            "category": "developpement",
+            "tags": [
+                "anthropic",
+                "developpement",
+                "programmation",
+                "web"
+            ],
+            "published_at": "2026-12-28T03:58:15+00:00",
+            "collected_at": "2026-12-28T04:05:59.299563+00:00"
+        },
+        {
+            "id": "cf49f4c8d324464918f6c78c7791d2e8acd466ccfb4fe5790871a5b412d7a662",
+            "title": "PS3linux RSX mesa 24 with Hardware acceleration running actual 3D workloads",
+            "description": "running some basic 3D live test on PS3linux RSX with kernel: 6.12.0.PS3_RSX-deb.dev Desktop/GUI and Window manager: xfce xfwm4 graphics library: Mesa Side: direct rendering: Yes Accelerated: yes OpenGL renderer string: NV47 OpenGL version string: 2.1 Mesa 24.0.9 Kernel Side: DRM driver name: nouveau DRM version: 1.3.1 chipset ID: 0x47 (NV47-class) PCI vendor: 0x104d (Sony) /dev/dri/card0 — the full display/control device. Xorg uses this. /dev/dri/renderD128 — a render-only node for RSX work 3D. Display: 1080p 60fps live test",
+            "url": "https://dev.to/debarshis/ps3linux-rsx-mesa-24-with-hardware-acceleration-running-actual-3d-workloads-159",
+            "source": "DEV Community",
+            "category": "linux",
+            "tags": [
+                "developpement",
+                "linux",
+                "programmation",
+                "web"
+            ],
+            "published_at": "2026-12-28T03:58:08+00:00",
+            "collected_at": "2026-12-28T04:05:59.299647+00:00"
+        },
+        {
+            "id": "bddd5fe184c60c3b2e53969a3cb3343f7fc300d4674008fd2d95546722ab3d29",
+            "title": "Audit Canonical Tags Across a Sitemap with a Python Script",
+            "description": "A canonical tag tells search engines which URL is the preferred version of a page. It is one line of HTML, and it is easy to get wrong in ways that do not show up in the browser. A template can point every page at the homepage. A migrated URL can keep a canonical that now redirects. A paginated archive can be marked noindex while the sitemap still lists it. None of that breaks the page for visitors, so it often stays unnoticed until rankings move. This tutorial builds a small Python script that reads a sitemap, fetches each URL, and reports canonical problems: missing tags, conflicting tags, canonicals that point at a different URL, targets that redirect or return an error, canonicals on another host, and pages that are noindex while still declaring a canonical. It uses only the standard library and runs on Python 3.9 or newer. What a healthy canonical looks like Most pages should point at themselves: <link rel = \"canonical\" href = \"https://example.com/guides/canonical-tags\" /> A canonical can also be sent as an HTTP header: Link: <https://example.com/guides/canonical-tags>; rel = \"canonical\" The checks that matter in practice are: The sitemap URL itself should load. If a URL in the sitemap redirects or returns 404, search engines are being asked to crawl a URL that is not the page. There should be one canonical. Two tags that disagree leave the choice to the crawler. A canonical that points elsewhere should be a final, working URL. If the target redirects or is missing, the signal is weak. noindex and a canonical are different instructions. A page can be intentionally excluded, but listing it in the sitemap while marking it noindex is worth a look. Relative canonicals are allowed if they resolve correctly. The script resolves them against the page URL, or against <base href> when the page sets one. Setup mkdir canonical-audit && cd canonical-audit python3 --version # 3.9 or newer No packages to install. Save the script below as canonical_audit.py . The script #!/usr/bin/env python3 \"\"\"Audit canonical tags across the URLs in a sitemap. Usage: python3 canonical_audit.py https://example.com/sitemap.xml --limit 100 python3 canonical_audit.py --urls https://example.com/a https://example.com/b Standard library only. Python 3.9+. \"\"\" import argparse import sys import urllib . error import urllib . request import xml . etree . ElementTree as ET from concurrent . futures import ThreadPoolExecutor from html . parser import HTMLParser from urllib . parse import urldefrag , urljoin , urlsplit , urlunsplit UA = \"Mozilla/5.0 (compatible; canonical-audit/1.0)\" SITEMAP_NS = \"{http://www.sitemaps.org/schemas/sitemap/0.9}\" class PageInfo ( HTMLParser ) : \"\"\"Collect canonical links, robots meta tags, and the <base> href.\"\"\" def __init__ ( self ) : super ( ) . __init__ ( convert_charrefs = True ) self . canonicals = [ ] self . robots = [ ] self . base = None def handle_starttag ( self , tag , attrs ) : a = { k . lower ( ) : ( v or \"\" ) for k , v in attrs } if tag == \"link\" : rels = a . get ( \"rel\" , \"\" ) . lower ( ) . split ( ) if \"canonical\" in rels and a . get ( \"href\" ) : self . canonicals . append ( a [ \"href\" ] . strip ( ) ) elif tag == \"meta\" : name = a . get ( \"name\" , \"\" ) . lower ( ) if name in ( \"robots\" , \"googlebot\" ) : self . robots . append ( a . get ( \"content\" , \"\" ) . lower ( ) ) elif tag == \"base\" and a . get ( \"href\" ) and self . base is None : self . base = a [ \"href\" ] . strip ( ) class NoRedirect ( urllib . request . HTTPRedirectHandler ) : def redirect_request ( self , req , fp , code , msg , headers , newurl ) : return None _opener = urllib . request . build_opener ( NoRedirect ) def fetch ( url , timeout = 20 ) : \"\"\"Return (status, headers, body_bytes). Redirects are not followed.\"\"\" req = urllib . request . Request ( url , headers = { \"User-Agent\" : UA } ) try : with _opener . open ( req , timeout = timeout ) as r : return r . status , r . headers , r . read ( ) except urllib . error . HTTPError as e : return e . code , e . headers , b \"\" except Exception as e : # DNS failure, timeout, TLS error return None , { } , str ( e ) . encode ( ) def normalize ( url ) : \"\"\"Drop the fragment and lowercase scheme and host for comparison.\"\"\" url , _ = urldefrag ( url . strip ( ) ) p = urlsplit ( url ) return urlunsplit ( ( p . scheme . lower ( ) , p . netloc . lower ( ) , p . path or \"/\" , p . query , \"\" ) ) def read_sitemap ( url , seen = None , depth = 0 ) : \"\"\"Return page URLs from a sitemap or sitemap index (one level of nesting per call).\"\"\" seen = seen if seen is not None else set ( ) if url in seen or depth > 3 : return [ ] seen . add ( url ) status , _ , body = fetch ( url ) if status != 200 : print ( f \"warning: sitemap {url} returned {status}\" , file = sys . stderr ) return [ ] try : root = ET . fromstring ( body ) except ET . ParseError as e : print ( f \"warning: cannot parse {url}: {e}\" , file = sys . stderr ) return [ ] urls = [ ] if root . tag == SITEMAP_NS + \"sitemapindex\" : for loc in root . iter ( SITEMAP_NS + \"loc\" ) : if loc . text : urls . extend ( read_sitemap ( loc . text . strip ( ) , seen , depth + 1 ) ) else : for u in root . findall ( SITEMAP_NS + \"url\" ) : loc = u . find ( SITEMAP_NS + \"loc\" ) if loc is not None and loc . text : urls . append ( loc . text . strip ( ) ) return urls def header_canonicals ( headers ) : \"\"\"Canonical URLs declared in HTTP Link headers.\"\"\" out = [ ] for value in headers . get_all ( \"Link\" ) or [ ] : for part in value . split ( \",\" ) : if \"rel=\" in part and \"canonical\" in part . lower ( ) : start , end = part . find ( \"<\" ) , part . find ( \">\" ) if 0 <= start < end : out . append ( part [ start + 1 : end ] . strip ( ) ) return out def audit ( url ) : res = { \"url\" : url , \"issues\" : [ ] , \"canonical\" : \"\" } status , headers , body = fetch ( url ) res [ \"status\" ] = status if status is None : res [ \"issues\" ] . append ( \"fetch failed: \" + body . decode ( errors = \"replace\" ) [ : 80 ] ) return res if status in ( 301 , 302 , 303 , 307 , 308 ) : res [ \"issues\" ] . append ( f \"sitemap URL redirects ({status}) to {headers.get('Location', '?')}\" ) return res if status != 200 : res [ \"issues\" ] . append ( f \"sitemap URL returns {status}\" ) return res ctype = ( headers . get ( \"Content-Type\" ) or \"\" ) . lower ( ) info = PageInfo ( ) if \"html\" in ctype or not ctype : info . feed ( body . decode ( \"utf-8\" , errors = \"replace\" ) ) x_robots = ( headers . get ( \"X-Robots-Tag\" ) or \"\" ) . lower ( ) noindex = \"noindex\" in x_robots or any ( \"noindex\" in r for r in info . robots ) base = urljoin ( url , info . base ) if info . base else url cans = [ urljoin ( base , c ) for c in info . canonicals ] + [ urljoin ( url , c ) for c in header_canonicals ( headers ) ] res [ \"canonical\" ] = cans [ 0 ] if cans else \"\" if not cans : res [ \"issues\" ] . append ( \"no canonical tag\" ) return res if len ( set ( normalize ( c ) for c in cans ) ) > 1 : res [ \"issues\" ] . append ( \"conflicting canonicals: \" + \" , \" . join ( cans ) ) if len ( cans ) > 1 and len ( set ( normalize ( c ) for c in cans ) ) == 1 : res [ \"issues\" ] . append ( f \"canonical declared {len(cans)} times\" ) target = cans [ 0 ] if urlsplit ( target ) . scheme not in ( \"http\" , \"https\" ) : res [ \"issues\" ] . append ( \"canonical is not an absolute http(s) URL\" ) return res if noindex : res [ \"issues\" ] . append ( \"page is noindex but declares a canonical\" ) if normalize ( target ) == normalize ( url ) : return res res [ \"issues\" ] . append ( \"canonical points to a different URL\" ) t_status , t_headers , _ = fetch ( target ) if t_status in ( 301 , 302 , 303 , 307 , 308 ) : res [ \"issues\" ] . append ( f \"canonical target redirects ({t_status}) to {t_headers.get('Location', '?')}\" ) elif t_status != 200 : res [ \"issues\" ] . append ( f \"canonical target returns {t_status}\" ) if urlsplit ( target ) . netloc . lower ( ) != urlsplit ( url ) . netloc . lower ( ) : res [ \"issues\" ] . append ( \"canonical points to another host\" ) return res def main ( ) : ap = argparse . ArgumentParser ( description = __doc__ , formatter_class = argparse . RawDescriptionHelpFormatter ) ap . add_argument ( \"sitemap\" , nargs = \"?\" , help = \"sitemap or sitemap index URL\" ) ap . add_argument ( \"--urls\" , nargs = \"*\" , default = [ ] , help = \"page URLs to check instead of a sitemap\" ) ap . add_argument ( \"--limit\" , type = int , default = 100 , help = \"maximum pages to check (default 100)\" ) ap . add_argument ( \"--workers\" , type = int , default = 6 , help = \"parallel fetches (default 6)\" ) ap . add_argument ( \"--all\" , action = \"store_true\" , help = \"also print pages with no issues\" ) args = ap . parse_args ( ) urls = list ( args . urls ) if args . sitemap : urls . extend ( read_sitemap ( args . sitemap ) ) urls = list ( dict . fromkeys ( urls ) ) [ : args . limit ] if not urls : sys . exit ( \"no URLs found\" ) with ThreadPoolExecutor ( args . workers ) as ex : results = list ( ex . map ( audit , urls ) ) flagged = 0 for r in results : if r [ \"issues\" ] : flagged += 1 print ( f \"{r['url']}\\n canonical: {r['canonical'] or '-'}\\n \" + \"\\n \" . join ( r [ \"issues\" ] ) ) elif args . all : print ( f \"{r['url']}\\n ok (self-referencing canonical)\" ) print ( f \"\\nchecked {len(results)} pages, {flagged} with findings\" ) if __name__ == \"__main__\" : main ( ) How it works Sitemaps. read_sitemap loads a sitemap or a sitemap index and follows nested sitemap files up to three levels. It keeps <loc> values from <url> entries and ignores other namespaces. Redirects. The fetcher does not follow redirects. A sitemap URL that returns 301 or 302 is reported as a redirect, with the Location header, instead of being silently replaced by the destination. Canonical sources. PageInfo collects <link rel=\"canonical\"> , robots meta tags, and <base href> . header_canonicals reads canonical URLs from Link headers. If the HTML tag and the header disagree, the script reports conflicting canonicals. Targets. When the canonical is a different URL, the script fetches that target once and records whether it redirects or fails. It also notes when the canonical host differs from the page host. A run on a real sitemap I ran it against the ScreenshotRender sitemap, which listed 176 URLs: python3 canonical_audit.py https://www.screenshotrender.com/sitemap.xml --limit 176 The end of the output looked like this: https://www.screenshotrender.com/blog/page/2 canonical: https://www.screenshotrender.com/blog/page/2 page is noindex but declares a canonical https://www.screenshotrender.com/blog/category/tutorials/page/3 canonical: https://www.screenshotrender.com/blog/category/tutorials/page/3 page is noindex but declares a canonical checked 176 pages, 9 with findings All 9 findings were paginated blog and category pages. Each one had a self-referencing canonical, and each one was noindex . That is not always a bug: some sites keep paginated archives out of the index on purpose. It is still useful to see them, because those URLs were also present in the sitemap. If the intent is to keep them out of search, removing them from the sitemap avoids asking crawlers to fetch pages you do not want indexed. A site with no canonical tags at all produces a different pattern. On the nginx.org sitemap, the first 60 URLs were all reported as no canonical tag . That can be acceptable on a small static site, but on a site with parameters, trailing-slash variants, or copied pages it leaves the preferred URL unspecified. Reading the findings sitemap URL redirects means the sitemap is stale. Update the sitemap to the final URL. no canonical tag is a prompt to decide whether the page needs one, especially if the same content is reachable at more than one URL. conflicting canonicals should be fixed in the template or at the server, so HTML and headers agree. canonical points to a different URL is sometimes correct, for example a filtered listing that should consolidate to the main listing. Check that the target is the page you meant. canonical target redirects or canonical target returns an error means the preferred URL is not a stable destination. canonical points to another host can be intentional for syndicated content. Confirm that the other host is yours or that syndication is intended. page is noindex but declares a canonical is worth reviewing together with the sitemap. The two signals are not automatically wrong, but they should match what you want indexed. Limits The script reads the HTML response. Canonical tags injected later by JavaScript will not be seen. That is also how many crawlers first see the page, so a missing tag in the raw HTML is worth knowing about. If you need the rendered HTML, a scraping API that returns rawHtml after rendering can feed the same parser. ScreenshotRender's scrape endpoint returns rendered HTML when you ask for the rawHtml format. It does not judge whether a cross-URL canonical is editorially correct. It only reports that the canonical differs and whether the target loads. It compares URLs after lowercasing the scheme and host and dropping the fragment. It does not treat http and https , or a trailing slash, as the same URL. If your site serves both, those differences will show up as \"different URL\". Before you run it on your own site Check that the sitemap itself is usable. A sitemap full of redirected URLs will produce redirect findings before you ever look at canonicals. The free sitemap checker is a quick way to check that first. Then run the audit on a sample, fix the template issues, and run it again after deploys that change URLs, pagination, or SEO tags.",
+            "url": "https://dev.to/robert_screenshotrender/audit-canonical-tags-across-a-sitemap-with-a-python-script-838",
+            "source": "DEV Community",
+            "category": "web",
+            "tags": [
+                "developpement",
+                "java",
+                "javascript",
+                "programmation",
+                "python",
+                "web"
+            ],
+            "published_at": "2026-12-28T03:57:58+00:00",
+            "collected_at": "2026-12-28T04:05:59.301089+00:00"
+        },
+        {
+            "id": "8f1bd9ddb09e4ea9e8a6effe46b8ad6af93069ff38b903e29b31cd505280e573",
+            "title": "Your Gmail inbox will soon stop pulling in mail from other accounts",
+            "description": "Google is making it difficult for you to check all your email in one place.",
+            "url": "https://www.androidauthority.com/gmail-pop-support-gmailify-ending-january-3750007/",
+            "source": "Android Authority",
+            "category": "mobile",
+            "tags": [
+                "android",
+                "smartphone"
+            ],
+            "published_at": "2026-12-28T03:46:16+00:00",
+            "collected_at": "2026-12-28T04:06:05.343605+00:00"
+        },
+        {
+            "id": "cf17fd74aa78c42ee16cb2d435e16baafa4fc0692522a120163849a1cd3935f6",
+            "title": "cargo-portable: Cross-compile portable Rust binaries without Docker, gcc, or preinstalled cross-compiler sysroot",
+            "description": "Comments",
+            "url": "https://cargo-portable.netlify.app/",
+            "source": "Lobsters",
+            "category": "devops",
+            "tags": [
+                "developpement",
+                "docker",
+                "open-source",
+                "programmation",
+                "rust"
+            ],
+            "published_at": "2026-12-28T03:42:03+00:00",
+            "collected_at": "2026-12-28T04:05:59.155534+00:00"
+        },
+        {
+            "id": "2abf0ee873b9b3a15aca4f836dcc3c7a9abe4bde5a19a6b85550db0e7b067b2d",
+            "title": "Samsung’s code just gave us a clearer picture of the Galaxy Z Fold 9’s S Pen plans",
+            "description": "We dug into Samsung Notes and found more signs that Samsung is preparing the app for pen input on its next foldables.",
+            "url": "https://www.androidauthority.com/samsung-galaxy-z-fold-9-s-pen-support-samsung-notes-apk-teardown-3749995/",
+            "source": "Android Authority",
+            "category": "mobile",
+            "tags": [
+                "android",
+                "smartphone"
+            ],
+            "published_at": "2026-12-28T03:41:52+00:00",
+            "collected_at": "2026-12-28T04:06:05.343669+00:00"
+        },
+        {
+            "id": "6b9b9968e97b7fe5aab6c8930be4058ba4314580c5a8c2862777a3fa31541bbf",
+            "title": "Show HN: Multiplayer ADE for Teams Alignment",
+            "description": "Comments",
+            "url": "https://chord.xerus.ai",
+            "source": "Hacker News",
+            "category": "developpement",
+            "tags": [
+                "open-source",
+                "programmation",
+                "startup"
+            ],
+            "published_at": "2026-12-28T03:23:34+00:00",
+            "collected_at": "2026-12-28T04:05:58.942066+00:00"
+        },
+        {
+            "id": "7465d2fa94ab8f6d1ee9bb9836636ad3e560cbd7dd30b15a4355b811e295ef77",
+            "title": "Ask HN: Why don't tech workers have a strong union?",
+            "description": "Comments",
+            "url": "https://news.ycombinator.com/item?id=51081228",
+            "source": "Hacker News",
+            "category": "developpement",
+            "tags": [
+                "open-source",
+                "programmation",
+                "startup"
+            ],
+            "published_at": "2026-12-28T03:17:33+00:00",
+            "collected_at": "2026-12-28T04:05:58.942117+00:00"
+        },
+        {
+            "id": "a7016433e97b5adcb89b71e2b639ad01685f9e258143e5945693b2b4137d6e77",
+            "title": "Vim Flaw Can Run Commands When Users Open a Text File Despite Strict Modeline Checks",
+            "description": "Opening a specially crafted text file in a vulnerable version of terminal Vim can run operating system commands with the privileges of the person who opened it, the Vim project warned yesterday. The editor's strict modeline setting, which limits what a file is allowed to change, does not prevent it. Patch 9.2.1608 fixes the flaw. The flaw, tracked as CVE-2026-160591 and rated 8.5 (High) on the",
+            "url": "https://thehackernews.com/2026/12/vim-flaw-can-run-commands-when-users.html",
+            "source": "The Hacker News",
+            "category": "cybersecurite",
+            "tags": [
+                "cve",
+                "cybersecurite",
+                "hacking",
+                "vulnerabilites"
+            ],
+            "published_at": "2026-12-28T03:04:29+00:00",
+            "collected_at": "2026-12-28T04:05:55.685457+00:00"
+        },
+        {
+            "id": "73de1b25833fd6257a103921325d47f0381865aeb6df68fada55da73e800f73e",
+            "title": "Claude Desktop for Windows device checks: An analysis of Umber Finch",
+            "description": "Comments",
+            "url": "https://github.com/LiteLoaderCC/LiteloaderCC/blob/main/docs/device-check-umber-finch-conclusions.md",
+            "source": "Hacker News",
+            "category": "developpement",
+            "tags": [
+                "anthropic",
+                "open-source",
+                "programmation",
+                "startup",
+                "windows"
+            ],
+            "published_at": "2026-12-28T03:00:08+00:00",
+            "collected_at": "2026-12-28T04:05:58.941675+00:00"
+        },
+        {
+            "id": "faee748fe29356241035330a0213e1a804f62ed497e9669fbc048740e414696a",
+            "title": "Star Wars: Knights Of The Old Republic Remake Dev Says It Would Be Interested In Reviving Mass Effect",
+            "description": "It's already been discussed \"internally\". Although BioWare recently closed its doors, its legendary RPG STAR WARS: Knights of the Old Republic will be returning in the future as a remake. Saber Interactive is developing this version of the title in partnership with Lucasfilm Games, and it's already raised questions if the same studio would be interested in working on the Mass Effect IP, if it was ever given the opportunity. Read the full article on nintendolife.com",
+            "url": "https://www.nintendolife.com/news/2026/12/star-wars-knights-of-the-old-republic-remake-dev-says-it-would-be-interested-in-reviving-mass-effect",
+            "source": "Nintendo Life",
+            "category": "gaming",
+            "tags": [
+                "gaming",
+                "nintendo"
+            ],
+            "published_at": "2026-12-28T03:00:00+00:00",
+            "collected_at": "2026-12-28T04:06:11.140882+00:00"
+        },
+        {
+            "id": "2280bb37a1fce89a90bdf0021c3b177e07d02038194e1df9f7906fa9ae73f71a",
+            "title": "Writing Leads to Thinking (and Not the Other Way Around)",
+            "description": "Comments",
+            "url": "https://www.historians.org/perspectives-article/how-writing-leads-to-thinking-february-2010/",
+            "source": "Hacker News",
+            "category": "developpement",
+            "tags": [
+                "open-source",
+                "programmation",
+                "startup"
+            ],
+            "published_at": "2026-12-28T02:59:06+00:00",
+            "collected_at": "2026-12-28T04:05:58.941821+00:00"
+        },
+        {
+            "id": "cc912b73d4f9cf0137124d9b547dc8dd88693be68b6a5020645cc2f3a007ab8a",
+            "title": "From the OG Pixel to Pixel 11, Google’s official wallpapers show what’s inside your phone",
+            "description": "Finally, a way to see your Pixel's insides without risking a cracked screen.",
+            "url": "https://www.androidauthority.com/google-pixel-internal-wallpapers-all-generations-3749988/",
+            "source": "Android Authority",
+            "category": "mobile",
+            "tags": [
+                "android",
+                "smartphone"
+            ],
+            "published_at": "2026-12-28T02:49:23+00:00",
+            "collected_at": "2026-12-28T04:06:05.343714+00:00"
+        },
+        {
+            "id": "141b795aa6f4a0a54837ec84da0e765173eb30585b6edb7dcb0e97df9928c5bb",
+            "title": "My Little Software Factory",
+            "description": "Comments",
+            "url": "https://obryant.dev/p/little-software-factory/",
+            "source": "Hacker News",
+            "category": "developpement",
+            "tags": [
+                "open-source",
+                "programmation",
+                "startup"
+            ],
+            "published_at": "2026-12-28T02:42:00+00:00",
+            "collected_at": "2026-12-28T04:05:58.941930+00:00"
+        },
+        {
+            "id": "c5e9358b719446f4560d2f3081676dfbda5b4cad604ca92f56f0e3b745cbea77",
+            "title": "This clever AAWireless trick brings YouTube to unsupported Android Auto cars",
+            "description": "Your car might already support YouTube on Android Auto, thanks to this workaround.",
+            "url": "https://www.androidauthority.com/youtube-on-unsupported-older-android-auto-cars-workaround-3749984/",
+            "source": "Android Authority",
+            "category": "mobile",
+            "tags": [
+                "android",
+                "smartphone"
+            ],
+            "published_at": "2026-12-28T02:34:28+00:00",
+            "collected_at": "2026-12-28T04:06:05.343754+00:00"
+        },
+        {
+            "id": "35cba165aeed50bd50fb361f8a73df4447d0e560395b8f864f93b55d046d0a4f",
+            "title": "Anthropic engineer confirms putting a trojan in Claude Desktop",
+            "description": "Comments",
+            "url": "https://twitter.com/addyosmani/status/2137276318526148657",
+            "source": "Hacker News",
+            "category": "developpement",
+            "tags": [
+                "anthropic",
+                "malware",
+                "open-source",
+                "programmation",
+                "startup"
+            ],
+            "published_at": "2026-12-28T02:32:15+00:00",
+            "collected_at": "2026-12-28T04:05:58.941613+00:00"
+        },
+        {
+            "id": "ba5ae577f337862a0607a7e798739f94dfe8da6e4094d36fa2e52c48647e5190",
+            "title": "Sonic Racing: CrossWorlds 'Year Two' Might Be Getting More Free Characters Than Expected",
+            "description": "Who else would you like to see join the race? Sonic Racing: CrossWorlds is now in its second season of DLC, and while Sega has already given fans a rough idea of what to expect in terms of free and paid content, it seems one other surprise may have been revealed. In the original \"Year Two\" announcement, Sega revealed eight more free racers would be added (one of these included the McLaren Racing version of Sonic). Now, in what appears to be an updated graphic on the official Steam game page , there's an additional slot, bumping up the total free character count in season two to nine slots. Read the full article on nintendolife.com",
+            "url": "https://www.nintendolife.com/news/2026/12/sonic-racing-crossworlds-year-two-might-be-getting-more-free-characters-than-expected",
+            "source": "Nintendo Life",
+            "category": "gaming",
+            "tags": [
+                "gaming",
+                "nintendo"
+            ],
+            "published_at": "2026-12-28T02:00:00+00:00",
+            "collected_at": "2026-12-28T04:06:11.141005+00:00"
+        },
+        {
+            "id": "b1ac9aa440a6105e3032e3717a7be3cdfdecbd86556a3f719ab99a90e506608c",
+            "title": "First look: Google is working on a hidden dino game for Gemini",
+            "description": "Losing your connection in Gemini could soon be fun.",
+            "url": "https://www.androidauthority.com/gemini-chrome-style-dino-game-apk-teardown-3749974/",
+            "source": "Android Authority",
+            "category": "mobile",
+            "tags": [
+                "android",
+                "gemini",
+                "smartphone"
+            ],
+            "published_at": "2026-12-28T01:55:41+00:00",
+            "collected_at": "2026-12-28T04:06:05.343790+00:00"
+        },
+        {
+            "id": "76b0161550a0eb3dfdf7305205c5e9d0bbe2405c53e99e9c03487e7f56ba6636",
+            "title": "Researchers use RH lean formalization to leap frog Qwens's math abilities",
+            "description": "Comments",
+            "url": "https://arxiv.org/abs/2612.32252",
+            "source": "Hacker News",
+            "category": "developpement",
+            "tags": [
+                "open-source",
+                "programmation",
+                "startup"
+            ],
+            "published_at": "2026-12-28T01:49:16+00:00",
+            "collected_at": "2026-12-28T04:05:58.941905+00:00"
+        },
+        {
+            "id": "3bd560c113f3f42f3597d89c35fa05462203c8fc6cc1c217ac8d7337b4a208d7",
+            "title": "Atlus To Celebrate 35 Years Of Shin Megami Tensei In 2027",
+            "description": "\"We hope to make 2027 a year of celebration\". More anniversary celebrations are on the way in 2027, and next year in October, the developer Atlus will celebrate the 35th anniversary of its JRPG series, Shin Megami Tensei . Ahead of the new year, Atlus producer Shinjiro Takata has shared a message about this anniversary and also thanked fans for supporting the series over the years. Read the full article on nintendolife.com",
+            "url": "https://www.nintendolife.com/news/2026/12/atlus-to-celebrate-35-years-of-shin-megami-tensei-in-2027",
+            "source": "Nintendo Life",
+            "category": "gaming",
+            "tags": [
+                "gaming",
+                "nintendo"
+            ],
+            "published_at": "2026-12-28T01:00:00+00:00",
+            "collected_at": "2026-12-28T04:06:11.141084+00:00"
+        },
+        {
+            "id": "05df993cd63c51d2de5f7191afb7ee57cad37b537ee697a1b843120993d928a9",
+            "title": "M4 Max on Linux: up to 2.8× the battery life",
+            "description": "Comments",
+            "url": "https://axxzywastaken.github.io/aurora-feed/",
+            "source": "Hacker News",
+            "category": "linux",
+            "tags": [
+                "linux",
+                "open-source",
+                "programmation",
+                "startup"
+            ],
+            "published_at": "2026-12-28T00:56:44+00:00",
+            "collected_at": "2026-12-28T04:05:58.941508+00:00"
+        },
+        {
+            "id": "a35ebfde241604a15250214bdacbcebe8251af5c8ba4ba45aa7ac67f26847e71",
+            "title": "Ansible Galaxy down over 24 hours, no ETA for recovery",
+            "description": "Comments",
+            "url": "https://status.ansible.community",
+            "source": "Hacker News",
+            "category": "devops",
+            "tags": [
+                "ansible",
+                "open-source",
+                "programmation",
+                "startup"
+            ],
+            "published_at": "2026-12-28T00:46:43+00:00",
+            "collected_at": "2026-12-28T04:05:58.941580+00:00"
+        },
+        {
+            "id": "c53c2e936ed285584aa36c97729d942b034090894f5c9f185fb57a6a404ccc27",
+            "title": "Running neural nets in Super Mario Bros. via arbitrary code execution",
+            "description": "Comments",
+            "url": "https://echo.ls/smb1-ace/",
+            "source": "Hacker News",
+            "category": "developpement",
+            "tags": [
+                "open-source",
+                "programmation",
+                "startup"
+            ],
+            "published_at": "2026-12-28T00:21:13+00:00",
+            "collected_at": "2026-12-28T04:05:58.941741+00:00"
+        },
+        {
+            "id": "c63d1329a0bba52a680215ba307c26190ea08ffa09257ad36a403e2830b879f8",
+            "title": "AI in 2050: Three obsessions and a utopia",
+            "description": "Comments",
+            "url": "https://royalsociety.org/opinions/2026/12/ai-in-2050-three-obsessions-and-a-utopia/",
+            "source": "Hacker News",
+            "category": "developpement",
+            "tags": [
+                "open-source",
+                "programmation",
+                "startup"
+            ],
+            "published_at": "2026-12-28T00:19:36+00:00",
+            "collected_at": "2026-12-28T04:05:58.941702+00:00"
+        },
+        {
+            "id": "d331dc9d9f371e373892261686bcf8c415aee5a5df1599c84726900e53d12fb4",
+            "title": "Rune Factory Dev Says Fans Will Have To Wait \"Just A Little Longer\" For Rune Factory 6",
+            "description": "\"Please look forward to it\". The fantasy RPG and farming sim series Rune Factory has continued to grow over the years, and following release of the spin-off ‘ Guardians of Azuma ’ on the Switch 2 and other platforms in 2025, Marvelous is now once again focused on the future. Rune Factory 6 was actually announced way back in 2023 , and as part of Famitsu’s annual end-of-year interviews with Japanese creators, we’ve now got a small update. Read the full article on nintendolife.com",
+            "url": "https://www.nintendolife.com/news/2026/12/rune-factory-dev-says-fans-will-have-to-wait-just-a-little-longer-for-rune-factory-6",
+            "source": "Nintendo Life",
+            "category": "gaming",
+            "tags": [
+                "gaming",
+                "nintendo"
+            ],
+            "published_at": "2026-12-28T00:00:00+00:00",
+            "collected_at": "2026-12-28T04:06:11.141185+00:00"
+        },
+        {
+            "id": "296876172feaad394041915b748f42f93a3d9d9a9d0476ea65646e9340ac9032",
+            "title": "Trump warns new chip export bands could spur China to invade Taiwan, trigger World War III",
+            "description": "Trump believes that export restrictions on advanced processors not only stimulates China to gain semiconductor independence, but could spark World War III.",
+            "url": "https://www.tomshardware.com/tech-industry/semiconductors/trump-warns-new-chip-export-restrictions-could-spur-china-to-invade-taiwan-trigger-world-war-iii-says-taiwan-is-china-demands-emergency-meeting-with-congress",
+            "source": "Tom's Hardware",
+            "category": "hardware",
+            "tags": [
+                "cpu",
+                "gpu",
+                "hardware",
+                "pc"
+            ],
+            "published_at": "2026-12-27T23:20:28+00:00",
+            "collected_at": "2026-12-28T04:06:00.739305+00:00"
+        },
+        {
+            "id": "59752d8adcb60250c378a24661ae48e6d19d21e1e96e07d4ba67de6d07631a42",
+            "title": "2026’s Biggest Crypto Winners and Losers: Only 7 Billion-Dollar Coins Made Money",
+            "description": "$1,000 in Venice's VVV became $14,000 in 2026 while bitcoin halved in value. Here are the year's biggest crypto winners and losers, from HYPE to Rain.",
+            "url": "https://news.bitcoin.com/finance/biggest-crypto-winners-losers-2026-only-7-billion-dollar-coins-made-money/",
+            "source": "Bitcoin.com News",
+            "category": "blockchain_web3",
+            "tags": [
+                "bitcoin",
+                "blockchain",
+                "crypto"
+            ],
+            "published_at": "2026-12-27T23:00:00+00:00",
+            "collected_at": "2026-12-28T04:06:12.655819+00:00"
+        },
+        {
+            "id": "c67cbc5133a91a64857b8c0bb93d04a931a9d89a3c873108fa7b8346e0ddadb4",
+            "title": "Optimizing DeepSeek-v4.1-Flash-1214 inference on a single GB10",
+            "description": "Comments",
+            "url": "https://runtimenotes.com/blog/optimizing-deepseek-v4-1-flash-1214-inference-on-a-single-gb10/",
+            "source": "Hacker News",
+            "category": "developpement",
+            "tags": [
+                "open-source",
+                "programmation",
+                "startup"
+            ],
+            "published_at": "2026-12-27T22:55:25+00:00",
+            "collected_at": "2026-12-28T04:05:58.942169+00:00"
+        },
+        {
+            "id": "30bce7bad3c21c42ea7ddfe1de275ccb60c7ad5f6975a87ab9c9876a31493b50",
+            "title": "Trump warns Republicans that chip export bill would make attack on Taiwan ‘inevitable’",
+            "description": "A message sent on behalf of President Donald Trump reportedly warned congressional Republicans that new chip export controls “could end up, literally, in World War III.\"",
+            "url": "https://techcrunch.com/2026/12/27/trump-warns-republicans-that-chip-export-bill-would-make-attack-on-taiwan-inevitable/",
+            "source": "TechCrunch",
+            "category": "technologie",
+            "tags": [
+                "innovation",
+                "startup",
+                "technologie"
+            ],
+            "published_at": "2026-12-27T22:15:00+00:00",
+            "collected_at": "2026-12-28T04:05:57.995776+00:00"
+        },
+        {
+            "id": "baca907b5c0b7f923175c63f38a6a901462e4e642c8648b47c1fd6f3da382d52",
+            "title": "Tired of doomscrolling? Try these apps instead",
+            "description": "It's hard to break the cycle of doomscrolling, but there are plenty of apps that can help you spend more time on content that’s engaging and productive.",
+            "url": "https://techcrunch.com/2026/12/27/apps-to-distract-you-from-the-endless-cycle-of-doomscrolling/",
+            "source": "TechCrunch",
+            "category": "technologie",
+            "tags": [
+                "innovation",
+                "startup",
+                "technologie"
+            ],
+            "published_at": "2026-12-27T22:00:00+00:00",
+            "collected_at": "2026-12-28T04:05:57.995834+00:00"
+        },
         {
             "id": "ffeffab700a971d9dc99af3ccb418bd75378b0dd9391411aa7429e8383c4ff1d",
             "title": "I built a zero-dependency security checker for AI-coded apps (and handled 147 MB GitHub repos)",
@@ -3034,6 +3650,21 @@
             ],
             "published_at": "2026-12-26T14:28:07+00:00",
             "collected_at": "2026-12-26T21:15:49.547576+00:00"
+        },
+        {
+            "id": "4c360d9df8a0a800bb69f2e98002d92b70b8f0435f55ef4eab3360f4de98b671",
+            "title": "Ove-the-Air Computation Uses Interference to Crunch Data",
+            "description": "Comments",
+            "url": "https://spectrum.ieee.org/wireless-network-over-air-computation",
+            "source": "Hacker News",
+            "category": "developpement",
+            "tags": [
+                "open-source",
+                "programmation",
+                "startup"
+            ],
+            "published_at": "2026-12-26T14:08:57+00:00",
+            "collected_at": "2026-12-28T04:05:58.941849+00:00"
         },
         {
             "id": "c3f8e54ccf8db4f4ebb3c8fe899a9c276cb85763edb737189a2713f3db599633",
@@ -7029,6 +7660,21 @@
             ],
             "published_at": "2026-12-24T21:30:00+00:00",
             "collected_at": "2026-12-24T22:23:34.218841+00:00"
+        },
+        {
+            "id": "b7cb27b662d9c235bc204db807e5e6d9061578192ee2da2b7477e8fa309e8e85",
+            "title": "The Art and Architecture of the Temporary Barricade (2016)",
+            "description": "Comments",
+            "url": "https://placesjournal.org/article/architecture-of-barricades/",
+            "source": "Hacker News",
+            "category": "developpement",
+            "tags": [
+                "open-source",
+                "programmation",
+                "startup"
+            ],
+            "published_at": "2026-12-24T21:23:55+00:00",
+            "collected_at": "2026-12-28T04:05:58.942222+00:00"
         },
         {
             "id": "8caea40dd04788facf48e737ffac3c1b363622ed790e21bc51f89c086a5b6525",
