@@ -1,7 +1,1045 @@
 {
-    "updated_at": "2026-12-31T04:34:57.608687+00:00",
-    "count": 42886,
+    "updated_at": "2026-12-31T13:44:23.643211+00:00",
+    "count": 42958,
     "articles": [
+        {
+            "id": "88a997527d2582c1bddd0038e8ff1578959a22898269aab69700fd4e7c4b83c1",
+            "title": "I send HTML email, and you probably should, too",
+            "description": "Comments",
+            "url": "https://roblillack.net/write-html-email",
+            "source": "Lobsters",
+            "category": "web",
+            "tags": [
+                "developpement",
+                "open-source",
+                "programmation"
+            ],
+            "published_at": "2026-12-31T13:38:29+00:00",
+            "collected_at": "2026-12-31T13:44:09.944468+00:00"
+        },
+        {
+            "id": "c28395120930fd7c95524e1abbfc158a286637d54c1deffefa91c7bc8d67c780",
+            "title": "Lightweight Browser-Side 17-Point Photo Framing Checks Before Cloud Video Generation",
+            "description": "When users upload a portrait photo to a motion-transfer or dance video pipeline, over half of bad outputs come from poor framing—cropped legs, crossed arms, or backlit faces. Waiting 60 seconds for a cloud GPU job just to discover the source image had no knee-up clearance wastes both time and compute credits. A fast client-side pre-flight check solves this before the upload even starts: Aspect & Subject Height Check: Verify the detected torso + hip + knee span occupies at least 55% of the vertical frame so the model isn't hallucinating lower-body clothing. Shoulder-to-Elbow Separation: Measure minimum horizontal gap between wrist landmarks and torso bounding box to catch crossed arms early. Luminance Contrast Guard: Compare mean face-region brightness against background luminance to flag heavy backlighting before rendering. Zero-Upload Privacy: Run the entire check locally in the browser using <canvas> so rejected photos never leave the user's device. Even simple 2D geometry checks eliminate a huge share of wasted video renders. What client-side media validation patterns have saved your users the most frustration?",
+            "url": "https://dev.to/diw/lightweight-browser-side-17-point-photo-framing-checks-before-cloud-video-generation-3eap",
+            "source": "DEV Community",
+            "category": "hardware",
+            "tags": [
+                "developpement",
+                "programmation",
+                "rust",
+                "web"
+            ],
+            "published_at": "2026-12-31T13:34:25+00:00",
+            "collected_at": "2026-12-31T13:44:10.069749+00:00"
+        },
+        {
+            "id": "52570607afa3d0fb0307c6495e495ce5881c4fc79721f80d8b2136b1ad531e8e",
+            "title": "[AI in Practice] Large Generative Models on Cloud Run GPUs: Cutting Cold Starts from ~30m to ~1m and Scale-to-Zero Pitfalls",
+            "description": "Background Recently, I've been working on something: self-hosting a large generative model (weights around 40 GiB) on GCP. The requirements were straightforward: Needs a GPU, and one with enough VRAM. Usage is very sporadic, so it must scale to zero when idle —I can't let the GPU sit idle burning money all day. Don't want to manage VMs, drivers, or clusters. So I chose Cloud Run GPU . Deployment itself wasn't hard; what really took time was everything after deployment: waiting about 28 minutes for the first request, trying to shut down the GPU early only to have it turn itself back on, and seeing two instances appear even though max-instances=1 was set. This post summarizes the numbers measured and pitfalls encountered along the way. Numbers marked \"estimated\" in the text are calculated based on pricing, not actual billing figures. 1. Architecture: Two Cloud Run Services, Both min 0 I split the system into two services: a cheap, public-facing frontend service, and an expensive GPU service that only does inference. Item Frontend Service GPU Service Contents FastAPI, plus Telegram bot webhook Inference engine Specs 1 vCPU / 512Mi RTX PRO 6000 ×1, 20 vCPU, 80Gi Instance Count min 0 min 0, max 1 Access Control Public, but requires login Unauthenticated access disallowed; only the frontend's service account can invoke Responsibilities Scheduling, notifications, toggling GPU on/off Executing jobs, generating artifacts Surrounding components were intentionally kept simple: Model weights : Stored in a GCS bucket, mounted via Cloud Storage FUSE. Job queue : Just a JSON file on GCS, with no separate database. Secrets : Stored in Secret Manager. flowchart TB User [ \"User<br/>(Web / Telegram)\" ] subgraph FE [ \"Cloud Run Frontend Service (1 vCPU / 512Mi, min 0)\" ] API [ \"FastAPI<br/>Auth + bot webhook\" ] Sched [ \"Background Scheduler<br/>lease + toggle GPU + notifications\" ] end subgraph GPU [ \"Cloud Run GPU Service (RTX PRO 6000, min 0 / max 1)\" ] Loader [ \"Parallel download weights to /tmp on startup\" ] Engine [ \"Inference Engine\" ] end subgraph Data [ \"GCP Services\" ] GCS [ ( \"Cloud Storage<br/>Weights / Queue JSON / lease / Artifacts\" ) ] SM [ \"Secret Manager\" ] Admin [ \"Cloud Run Admin API v2\" ] end User --> API API --> GCS API --- SM Sched <--> GCS Sched -->| \"IAM + ID token\" | Engine Sched -->| \"PATCH scaling\" | Admin Admin - . -> GPU Loader -->| \"Direct VPC egress + Private Google Access\" | GCS Loader --> Engine Engine --> GCS The deployment command for the GPU service is as follows (replace placeholders with your own): gcloud beta run deploy GPU_SERVICE --image=IMAGE --region=us-central1 \\ --execution-environment=gen2 --gpu=1 --gpu-type=nvidia-rtx-pro-6000 --no-gpu-zonal-redundancy \\ --cpu=20 --memory=80Gi --min-instances=0 --max-instances=1 --scaling=auto \\ --no-allow-unauthenticated --timeout=3600 \\ --network=NETWORK --subnet=SUBNET --vpc-egress=all-traffic 20 vCPU / 80Gi wasn't chosen arbitrarily: according to the official GPU configuration documentation , the minimum requirement for a full RTX PRO 6000 is 20 CPUs and 80 GiB of memory. The same document also states that using GPUs requires instance-based billing, and this mode can still scale to zero. 2. Cold Start: From ~30 Minutes to ~1 Minute The Initial State: Waiting 28 Minutes for 20 Seconds of Compute After the first version was deployed, the first request took about 28 minutes . The actual computation only took about 20 seconds; the rest of the time was spent reading weights. The reason is that the inference engine uses mmap to read weights. Passing through Cloud Storage FUSE, this reading pattern turned into a huge number of small-block random reads, with an actual speed of only about 25 MB/s . Reading 40 GiB at this speed eats up half an hour just like that. So when you see a slow cold start, don't rush to blame the GPU or container image— first measure how fast the weights are actually being read . Network Egress Makes a Huge Difference Next, I tested downloading directly from GCS in parallel without FUSE: Read Method Measured Speed FUSE + mmap (initial) ~25 MB/s Default egress, parallel download from GCS ~57 MB/s Direct VPC egress + Private Google Access, parallel download ~1000 MB/s The difference requires two settings: the service must use Direct VPC egress with --vpc-egress=all-traffic , and the subnet must also enable Private Google Access . gcloud compute networks subnets update SUBNET \\ --region=us-central1 --enable-private-ip-google-access The official GPU best practices also require this: when loading models from Cloud Storage (whether via volume mounts or direct API / CLI calls), use Direct VPC, set egress to all-traffic , and pair it with Private Google Access. The Approach: Move Weights to /tmp on Startup The final approach is: When the container starts, download the weights in parallel to /tmp . Have the inference engine read from the local path. Write to .part files during download and rename upon completion to avoid reading partial files. Set a download timeout; if it fails, fall back to the original FUSE path (slow, but still works). 39.72 GiB finishes downloading in about 40 seconds . As a result, starting from 0 GPU instances: From job submission to acceptance: about 1 minute (multiple measurements around 57 to 61 seconds). To job completion: about 1.5 minutes. If you hit the HTTP 500 issue described in Section 4 right after switching back to automatic, it takes longer. In one test, it took about 107 seconds to be accepted and 137 seconds to complete. Keep in mind that Cloud Run's filesystem is in-memory (the container contract explicitly states that writes consume the instance's memory). Putting 40 GiB into /tmp directly consumes memory, so the configured memory must be enough to hold \"weights + what the inference engine needs to run\". In my case, that's 80Gi. 3. Billing: Calculated as \"Configured Specs × Instance Lifetime\" This point affects all subsequent design decisions: Cloud Run charges based on configured specs and instance lifetime , not actual memory usage. So putting weights in memory doesn't cost extra , provided you didn't increase the specs just for that. This spec is estimated at about NT$108 per hour (pricing estimate, excluding discounts and credits). Cold start time is also billed . So shrinking 28 minutes down to 1 minute saves more than just waiting time. After a job finishes, the instance doesn't disappear immediately. I observed it staying idle for about 11 minutes before being reclaimed, and that period is billed too. Each use is estimated at about NT$23, most of it spent on idle time. The official autoscaling documentation states that idle instances are kept for up to 15 minutes, and 10 minutes for GPUs, which matches the order of magnitude observed. In other words, for this kind of sporadic usage scenario, the main driver of the bill is idle time , not compute time. 4. Trying to Shut Down the GPU Early: Two Attempts Attempt 1: Having the Container Exit Itself (Failed) The first idea was intuitive: have the container exit 0 after 3 minutes of idleness. It turned out the autoscaler started the container back up about 5 seconds later , even without any requests. This created a loop of \"boot, download weights, idle, exit, reboot\", which cost even more money. An even more important lesson: I actually ran a small experiment beforehand, but I used a revision with no traffic , which behaves differently from a revision receiving traffic. Conclusions from small experiments cannot be directly applied to production. Attempt 2: Switching to Manual Scaling 0 via Admin API (Works) Instead, I had the frontend service call the Cloud Run Admin API v2: 180 seconds after the queue becomes empty, set the GPU service to manual scaling with 0 instances; switch back to automatic when a new job arrives. PATCH https://run.googleapis.com/v2/projects/PROJECT/locations/REGION/services/GPU_SERVICE?updateMask = scaling # Off { \"scaling\" : { \"scalingMode\" : \"MANUAL\" , \"manualInstanceCount\" : 0 } } # On { \"scaling\" : { \"scalingMode\" : \"AUTOMATIC\" , \"maxInstanceCount\" : 3 } } This operation takes about 3 seconds, does not create a new revision , and does not affect traffic splitting ( manual scaling documentation ). Estimated cost per use dropped from about NT$23 to about NT$9 . After switching to MANUAL , the original service-level upper limit disappears, so you need to include it yourself when switching back to AUTOMATIC . The 3 here is just the original service-level value; the revision-level --max-instances=1 still caps it at one instance (see Section 5 for brief exceptions). Also, keep this distinction clear: the manual scaling documentation defines setting the instance count to 0 as disabling the service (\"Specify a value of 0 to disable the service\"), which is different from normal scale to zero. While disabled, requests fail immediately and won't automatically start an instance, so the frontend must switch it back to automatic first before sending jobs. Pitfall After Switching: Operation Complete ≠ Effective Yet This is the easiest one to miss. Just because the operation to switch back to automatic reports completion does not mean it has taken effect on Google Front End . In my tests, I encountered consecutive HTTP 500 responses for about 45 seconds, and the requests never reached the service at all —the service logs were completely empty. If you only stare at service logs to debug, you'll find nothing. The first production test happened not to hit this; it only failed on the second try. The solution is: Before submitting a job, poll a read-only endpoint and only submit once it returns 200. Never blindly retry 500s for requests with side effects. # Example: verify routing has taken effect before sending requests with side effects def wait_until_ready ( client , deadline ) : while time . monotonic ( ) < deadline : if client . get ( READONLY_PATH ) . status_code == 200 : return time . sleep ( 3 ) raise TimeoutError ( \"GPU service not ready\" ) wait_until_ready ( client , time . monotonic ( ) + READY_TIMEOUT ) client . post ( SUBMIT_PATH , json = job ) # Send only once After the fix, 4 consecutive test rounds all succeeded. For timing race conditions, passing a single test doesn't count. Failure Fallbacks Automatic toggling must have a clear plan for when things fail: Can't turn off : The instance will still be reclaimed after sitting idle under the default mechanism—it just costs a bit more. Can't turn on : Mark the job as failed and send a notification. 5. max-instances=1 Doesn't Mean Only One Instance Exists at a Time I originally assumed that setting max-instances=1 on the frontend and putting a lock in the code would be safe. It isn't. When deploying a new revision or when the platform replaces instances, the old and new frontend instances briefly coexist . I've seen overlaps as short as 8 seconds, and as long as over 4 minutes. Official documentation also notes that instance counts may temporarily exceed the limit , and during deployments, the total instances across the service can exceed a single revision's limit. What actually happened: The old instance submitted a job and was still waiting for the GPU to boot. The new instance started up and saw a record marked \"running, but with no job ID\". The new instance assumed this was an orphaned job from a crash, ran recovery, and submitted it a second time . In-process locks can't prevent cross-instance issues. I solved this using only GCS: Compare-and-swap : Include a generation precondition ( if-generation-match ) when writing to the queue; on conflict (412), re-read and re-apply. Lease : Use a time-limited lease object (45 seconds, renewed every 10 seconds); only the holder can submit jobs and toggle the GPU . # Example: compare-and-swap using generation from google . api_core . exceptions import PreconditionFailed MAX_ATTEMPTS = 8 def update_queue ( bucket , apply ) : for _ in range ( MAX_ATTEMPTS ) : blob = bucket . get_blob ( \"queue.json\" ) # Assumes the file already exists try : # The object may be modified between read and write; either can raise 412 state = json . loads ( blob . download_as_bytes ( if_generation_match = blob . generation ) ) new_state = apply ( state ) # Must be safe to re-apply blob . upload_from_string ( json . dumps ( new_state ) , if_generation_match = blob . generation ) return new_state except PreconditionFailed : continue raise RuntimeError ( \"queue update failed: too many conflicts\" ) Two implementation details: Re-read the state after acquiring the lease ; don't reuse what you saw before obtaining the lease. The client library might retry when \"the write succeeded, but the response was lost\", and then get a 412. Therefore, the update function must be safe to re-apply , and you cannot assume a 412 necessarily means your write didn't go through. 6. Other Things to Watch Out For Occasional GPU Initialization Failures Out of about 13 startups, I saw 2 instances of CUDA unknown error for unknown reasons. My current approach is to check the GPU up to 3 times on container startup, plus bounded retries on the frontend. Doing Work After Returning a Response After responding to the user, the frontend still needs to keep polling the GPU, so I used --no-cpu-throttling . Additionally, while a job is running, it periodically pings itself so the instance isn't reclaimed; once there are no jobs, it stops pinging so it can scale back down to 0 . Don't Wake the GPU for Unnecessary Things When users browse past artifacts, just read directly from GCS. Health checks and similar needs shouldn't hit the GPU service either—every wake-up costs money. Watch Out for Scaling Mode During Deployment If the GPU service is currently at manual 0, the deployment command must explicitly include --scaling=auto ; otherwise, the newly deployed revision will still stay at 0 instances. Permissions The GPU service does not allow unauthenticated access—only the frontend's service account is granted invoke permission, passing an ID token on each call: gcloud run services add-iam-policy-binding GPU_SERVICE \\ --region=us-central1 \\ --member= \"serviceAccount:FRONTEND_SERVICE_ACCOUNT\" \\ --role= \"roles/run.invoker\" To be honest, I haven't finished implementing least-privilege service accounts yet . The default compute service account often carries overly broad project permissions; public-facing sites should switch to dedicated least-privilege accounts, which is currently on my to-do list. 7. How to Verify It's easy for this kind of system to \"look like it works\", so verifying correct behavior requires intentional testing: What to Verify Method Cold start time Confirm instance count is 0, then submit a job; separately record \"accepted\" and \"completed\" times across multiple runs Whether the GPU service is actually locked down Call without an ID token; expect rejection (403) Whether it scales back to 0 Check run.googleapis.com/container/instance_count in Cloud Monitoring (has a few minutes of delay) GPU toggle race conditions Run the full \"off → on → submit job\" cycle consecutively for multiple rounds (I ran 4 rounds after the fix) Whether duplicate submissions happen with multiple instances Queue 5 jobs, and intentionally deploy a new revision mid-execution Result of the last item: 6 jobs in total before and after, and the GPU received exactly 6 jobs with zero duplicates. 8. Pre-Deployment Checklist 1. Measure weight read speed : When cold starts are slow, first check if random reads over FUSE are the bottleneck. 2. Network path : Direct VPC egress, --vpc-egress=all-traffic , and Private Google Access on the subnet—all three must be in place. 3. Memory capacity : When placing weights in /tmp , make sure memory is sufficient for both the weights and runtime overhead. 4. Download safeguards : Write to .part first then rename, set a timeout, and have a fallback. 5. Calculate idle costs clearly : Both cold start and idle time are billed. 6. Shut down the GPU early : Use manual scaling 0; don't let the container exit itself. 7. Probe after startup : Wait for a read-only endpoint to return 200 before sending jobs, and don't blindly retry requests with side effects. 8. Assume multiple instances exist : Use generation preconditions and leases for shared state; don't rely solely on in-process locks. 9. GPU initialization failures : Add startup checks with bounded retries. 10. Deployment command : Include --scaling=auto . 11. Permissions : Restrict GPU service invocation to the designated service account, and use dedicated least-privilege accounts for each service. 12. Don't leave real info behind : Replace URLs, project IDs, and bucket names with placeholders in public posts and repos. Summary Key takeaways from hosting a large generative model on Cloud Run GPU: The cold start bottleneck may be reading weights : For the same weights, going from ~25 MB/s to ~1000 MB/s cut the wait time from ~28 minutes to ~1 minute. Billing follows instance lifetime : Under sporadic usage, idle time makes up the bulk of the bill. Control plane \"complete\" doesn't equal data plane \"effective\" : After changing scaling, probe before sending requests. Don't treat max-instances=1 as a mutex : Two instances can easily run simultaneously during deployments. Actively reproduce race conditions to test them : Deliberately deploy while jobs are running, and run full end-to-end cycles multiple times. Cloud Run GPU lets me have a big GPU on tap without managing VMs or drivers, and scales back to 0 when idle. However, to make it run smoothly and cost-effectively, you still have to take care of all these details yourself.",
+            "url": "https://dev.to/evanlin/ai-in-practice-large-generative-models-on-cloud-run-gpus-cutting-cold-starts-from-30m-to-1m-47m9",
+            "source": "DEV Community",
+            "category": "hardware",
+            "tags": [
+                "developpement",
+                "google_cloud",
+                "nvidia",
+                "programmation",
+                "web"
+            ],
+            "published_at": "2026-12-31T13:33:57+00:00",
+            "collected_at": "2026-12-31T13:44:10.071240+00:00"
+        },
+        {
+            "id": "4b16b33ac675a1ef4fafc4f4dcb92110779bc493fb883d3ca41413d3c3da2245",
+            "title": "Every big idea starts somewhere. I'm building NEXUS X, an experimental AI project focused on creating an intelligent, connected, and secure AI ecosystem. Still developing. This is just the beginning. 🚀",
+            "description": "",
+            "url": "https://dev.to/prashantdev13/every-big-idea-starts-somewhere-im-building-nexus-x-an-experimental-ai-project-focused-on-2c30",
+            "source": "DEV Community",
+            "category": "developpement",
+            "tags": [
+                "developpement",
+                "intel",
+                "programmation",
+                "web"
+            ],
+            "published_at": "2026-12-31T13:33:37+00:00",
+            "collected_at": "2026-12-31T13:44:10.071293+00:00"
+        },
+        {
+            "id": "9c54aeb5dce6431c5a6a8db63ecdbcc4b017daa5fc5974d4d484acc3087b2aec",
+            "title": "A 1,215 ms click in a five-trial browser test: what should JavaScript report?",
+            "description": "Four clicks landed between 198 and 247 ms. The fifth took 1,215 ms. Do you throw that trial away? Try changing just that last value to 235 and watch what happens to the summary. Here is a runnable example using synthetic data. You can paste it into a browser console. The original order matters if you want to see whether the slow response happened at the end. function summarize ( samples ) { if ( ! samples . length || ! samples . every ( x => Number . isFinite ( x ) && x >= 0 ) ) { throw new RangeError ( 'Expected nonnegative durations in ms' ) ; } const v = [ . . . samples ] . sort ( ( a , b ) => a - b ) ; const k = Math . floor ( v . length / 2 ) ; return { median : ( v [ k ] + v [ v . length - 1 - k ] ) / 2 , mean : v . reduce ( ( a , b ) => a + b , 0 ) / v . length , fastest : v [ 0 ] , slowest : v . at ( - 1 ) } ; } const demo = [ 231 , 209 , 247 , 198 , 1215 ] ; console . table ( [ summarize ( demo ) , summarize ( [ . . . demo . slice ( 0 , 4 ) , 235 ] ) ] ) ; console . assert ( demo [ 0 ] === 231 ) ; console . assert ( summarize ( [ 201 , 210 , 221 , 240 ] ) . median === 215.5 ) ; The mean falls from 420 to 224 ms. Both medians are 231 ms. If the question is how long an ordinary response took, the median is useful. If you are budgeting total time for a sequence of actions, the slow trial cost nearly a second and should stay in the sum. A bug that survives the usual demo Remove the numeric comparator and try the first array. Default sort puts 1215 before 198. The median becomes 209. With five three-digit values the bug can hide for weeks. Keep a four-digit duration in the test fixture. A second clock changes the question In a reaction task, record the transition to the visible cue separately from the random waiting period. Keep early presses as a separate count. A press during the wait is not a zero-millisecond success. If the tab becomes hidden, mark that trial interrupted. A JavaScript timestamp cannot tell you exactly when light reached the eye. For a hands-on check, our five-round reaction test shows the individual results. Copy them in order and compare your calculation with the summary. Then try our 20-target aim drill . Now the distance to the next target varies. Record accuracy alongside the time, because a faster run with more misses answers a different question. Which edge case would you add to the fixture first, a background tab or an early tap? Published by HitGames. Examples use invented timings, not player telemetry.",
+            "url": "https://dev.to/forma3d/a-1215-ms-click-in-a-five-trial-browser-test-what-should-javascript-report-3h28",
+            "source": "DEV Community",
+            "category": "web",
+            "tags": [
+                "developpement",
+                "git",
+                "java",
+                "javascript",
+                "programmation",
+                "web"
+            ],
+            "published_at": "2026-12-31T13:33:15+00:00",
+            "collected_at": "2026-12-31T13:44:10.071544+00:00"
+        },
+        {
+            "id": "d8057f9a3d1f9d6cc849d19f3ff9c842a4079f61e50be3cce4769fdd7b978620",
+            "title": "# Before You Ship AI-Generated Code, Build a Review Checklist",
+            "description": "AI coding tools can produce an impressive amount of code in a short period of time. But generating code and delivering reliable software are two different achievements. A generated implementation can look convincing while still misunderstanding requirements, introducing regressions or leaving important edge cases unhandled. As we enter 2027, I think one of the most useful habits developers can build is a consistent review process for AI-assisted work. 1. Start with acceptance criteria Before asking an AI tool to implement a feature, define what successful behavior looks like. For example, imagine a task-management application that needs a new task creation feature. Acceptance criteria could include: A valid task can be created. An empty title is rejected. The task remains available after a refresh. A failed request produces a meaningful error. Existing tasks remain unaffected. These requirements give you something concrete to verify after implementation. Without them, it is easy to confuse plausible output with a completed feature. 2. Review the scope of changes A small feature should not automatically require rewriting unrelated parts of an application. Inspect the files that changed. Ask whether each modification is necessary for the original goal. Pay particular attention to dependency changes, configuration files and unrelated refactoring. Unexpected changes are not necessarily wrong, but they deserve an explanation. 3. Separate generated tests from executed tests An AI tool might generate unit tests alongside an implementation. That is useful, but the existence of test files does not establish that the software works. Check whether: The tests were actually executed. They cover the original acceptance criteria. Failure cases are included. Existing regression tests still pass. Important dependencies are mocked appropriately. A test that never runs provides no execution evidence. 4. Inspect quality reports carefully Model-assisted quality reports can help identify possible gaps in an implementation. However, a model's assessment should not be treated as equivalent to a compiler, test runner or independent security review. Keep these evidence types separate: AI-generated findings. Static analysis results. Executed test results. Manual review observations. Each answers a different question about the software. 5. Verify behavior in a clean environment Software can work on the developer's machine and fail somewhere else. Before publishing a release, consider testing: Installation from the published package. First-time configuration. Missing dependencies. Unsupported platform behavior. Upgrade and uninstall procedures. A clean installation test is particularly important for developer tools. 6. Make the workflow inspectable This is one of the ideas behind Omnix CLI, an open-source project I'm building. Its public documentation describes a structured engineering workflow involving architecture, task planning, generated artifacts, integration and quality evaluation. The important part is not simply generating more output. It is giving developers a process through which they can inspect and evaluate that output. Generated artifacts and model-assisted findings still require human review and appropriate application testing. 7. A reusable review checklist Before merging your next AI-assisted change: [ ] Requirements are clearly defined. [ ] Changed files match the intended scope. [ ] Generated code has been reviewed. [ ] Tests have actually been executed. [ ] Relevant failure cases are covered. [ ] Dependencies and configuration are reviewed. [ ] No credentials are included in the changes. [ ] Installation or deployment behavior is checked. [ ] Remaining limitations are documented. Adapt this checklist to the risk and complexity of your project. Final thoughts The future of AI-assisted development should not be measured only by how quickly code appears. It should also be measured by how confidently developers can understand, evaluate and maintain it. If you're interested in exploring structured AI engineering workflows, Omnix CLI is available on GitHub: https://github.com/Omnix-hq/Omnix-CLI What is one verification step you never skip when reviewing AI-generated code?",
+            "url": "https://dev.to/bibek200619/-before-you-ship-ai-generated-code-build-a-review-checklist-3fna",
+            "source": "DEV Community",
+            "category": "developpement",
+            "tags": [
+                "developpement",
+                "git",
+                "programmation",
+                "web"
+            ],
+            "published_at": "2026-12-31T13:32:49+00:00",
+            "collected_at": "2026-12-31T13:44:10.071925+00:00"
+        },
+        {
+            "id": "96e87c66c74e27c933f3066d01a799d148d5997d100533896e4a75306bbc4a08",
+            "title": "How to Save a TikTok Sound as an MP3 (4 Ways That Work)",
+            "description": "You hear a sound on TikTok you want to keep: a song snippet for a ringtone, a voice-over for your notes, a beat you want to study for your own edit. TikTok lets you favorite a sound and reuse it inside the app, but it gives you no way to save it as an MP3 file. Here are four ways to get one, from the built-in route to a quick browser tool, plus what to expect from the quality. Before you start: only save sounds you have the right to use. Most music on TikTok is copyrighted, so keep those files for personal use, and if a creator has switched downloads off, respect that and ask them for the file instead. Step 0: copy the right link Every method below starts from a video that uses the sound, not the sound page itself. A sound page ( tiktok.com/music/... ) is just a list of videos. Open the video in the TikTok app. Tap the Share arrow on the right. Tap Copy link . You get a short link such as https://vm.tiktok.com/... , which is fine. On desktop, open the video on tiktok.com and copy the address from the address bar. Option 1: save the video in TikTok, then pull the audio out If the creator allows downloads, TikTok can save the video for you: Tap Share , then Save video . The file lands in your Photos or Gallery. If Save video is missing, the creator has turned downloads off for that post. Stop here, or ask them. The saved file carries the TikTok watermark, which does not matter if you only want the sound. Now extract the audio: On a computer with VLC (free): open VLC and choose Media → Convert / Save on Windows, or File → Convert / Stream on a Mac. Add the video, pick the Audio - MP3 profile, choose where to save the file, and start. With FFmpeg (free, command line): ffmpeg -i tiktok.mp4 -vn -c:a libmp3lame -b:a 192k sound.mp3 . If you want the original track untouched, copy it instead of re-encoding: ffmpeg -i tiktok.mp4 -vn -c:a copy sound.m4a . On iPhone: the Shortcuts app has an Encode Media action with an Audio Only switch. A two-step shortcut (select the video, then Encode Media with Audio Only on) saves an M4A file you can keep in Files. This route takes several steps and gives you the whole clip, not just the part you like. Option 2: convert from the link in your browser This is the quickest route when you want only part of a sound, for example the chorus for a 20-second ringtone. Full disclosure: I built CutThisX , a free web tool that does this from the link. Copy the video link (Step 0). Paste it on cutthisx.com and press Fetch & Trim . On the TikTok to MP3 page, MP3 is already selected. Keep the whole sound, or set a start and an end so the file holds only the seconds you want. Download the MP3 (320 kbps), or choose M4A if you want the original audio track as it is. It works with public videos and with short links copied from the app. There is no account, no app to install and no watermark. Private accounts and photo slideshows are not supported, and sound pages are not either: paste a video that uses the sound. Option 3: record the sound as it plays If the video won’t load anywhere else, record the audio while it plays: On a computer: Audacity (free) can record what your computer plays. On Windows, set the audio host to Windows WASAPI and pick your speakers’ loopback device as the input. On a Mac you need a free virtual audio device such as BlackHole to route the sound into Audacity. On a phone: the built-in screen recorder on iPhone and Android captures the sound along with the picture; you can then extract the audio with Option 1. The trade-offs: it runs in real time, it picks up notification sounds unless you silence them, and the quality is a step below the original. Option 4: keep it inside TikTok If you only want to use the sound in your own TikTok, you don’t need a file at all. Tap the spinning record or the sound name at the bottom of the video, then Add to Favorites . The sound then appears under Favorites when you add a sound to a new video. Use this when the goal is your own TikTok rather than a ringtone or an edit outside the app. Which option fits? Situation Best option You want only the chorus or one line Option 2 (set start and end) Creator allows downloads and you have VLC or FFmpeg Option 1 You are on an iPhone and want an M4A Option 1 (Shortcuts) or Option 2 The video won’t load in any tool Option 3 You only want to reuse the sound in a new TikTok Option 4 A note on quality TikTok stores audio in a compressed format. Converting it to a 320 kbps MP3 keeps everything that is there, but it cannot add detail that was never in the upload. If you plan to edit the sound further, an M4A copy of the original track (Option 1 with -c:a copy , or M4A in Option 2) avoids a second round of compression. For a ringtone or a voice note, MP3 at any common bitrate is plenty. Troubleshooting “Save video” is missing. The creator disabled downloads for that post. Respect it or ask them. The link opens a sound page, not a video. Go back to a video that uses the sound and copy that link instead. Whichever route you choose, copy the link the moment you hear something worth keeping. Finding the same video again later is often the hardest part.",
+            "url": "https://dev.to/abdelbasset_jamali_3c581d/how-to-save-a-tiktok-sound-as-an-mp3-4-ways-that-work-8b1",
+            "source": "DEV Community",
+            "category": "web",
+            "tags": [
+                "android",
+                "developpement",
+                "ios",
+                "programmation",
+                "web",
+                "windows"
+            ],
+            "published_at": "2026-12-31T13:31:26+00:00",
+            "collected_at": "2026-12-31T13:44:10.072420+00:00"
+        },
+        {
+            "id": "1bc5281eaf6496cc4fa049c712af5f49fce6f4864c07d2909bf8eb7b37c4e7a1",
+            "title": "A second agent doubted 10 of 37 corrections. All 4 false ones were in that pile.",
+            "description": "One agent proposed 37 corrections to our documents. A second agent tried to break each claim. It doubted 10 corrections, and all 4 false ones sat in that pile of 10. The other 27 corrections passed the second agent. A separate judge later called all 27 right. The cost was real too. The second agent also held back 6 of the 33 right corrections. Why a false correction scared us Our app keeps short documents about parts of the code. Each document cites code files. When cited code changes, a person must check the document again. We wanted an agent to read those documents first and offer replacement words a person can accept with one click. That click is the risk. A person who trusts the agent may accept a false sentence. The document then states a wrong fact with a fresh date on it. How we counted a correction as false We wrote the pass marks before each trial. At most 5% of corrections could be false, and at least 80% had to be right as written. The first agent got one document and the diff of one cited file. It could read code, but it could not write. It answered accurate, outdated, or cannot tell, with up to three replacement sentences for an outdated document. A third run judged each correction against the code. The judge knew neither which model wrote it nor which ones the second agent doubted. A correction counts as false when the judge found a false statement in it, and right when the judge called it right as written. Each setup ran once, on this one repository. Trial 1: the stronger model still wrote false lines Trial 1 used 40 questions on 39 documents. Twenty came from past commits that changed a document and its code together, picked by hand from 34 drawn commits. The other 20 were open questions drawn at random. Two models read the same 40 questions: claude-opus-5-6 and claude-sonnet-5-6, both at default effort. Corrections in trial 1 Proposed False Right as written Opus 45 3 of 45 (7%) 41 of 45 (91%) Sonnet 42 9 of 42 (21%) 32 of 42 (76%) Opus cleared the mark for right corrections. It missed the mark for false ones. Sonnet missed both marks. A better model cut the false count, but it did not reach 5%. Trial 2: a warning in the brief did not fix it Trial 2 used the 38 other open questions, each with a diff under 30 kB. Opus read them with a new brief that warned against words like \"always\" and \"every\". The false rate did not drop in any visible way: 3 of 45 in trial 1, then 4 of 37 in trial 2. The questions differed, so we cannot say why. In 3 of the 4 false corrections, the false claim already stood in the old sentence. The agent often copied an old error into new words instead of inventing one. The second agent got less, on purpose In trial 2, a second Opus run read each correction. It got only the old words, the new words, and the file names. Its job was to break each claim, not to approve it. Trial 2 corrections Count False Right as written All proposed 37 4 of 37 (11%) 33 of 37 (89%) Passed by the second agent 27 0 of 27 27 of 27 Doubted by the second agent 10 4 of 10 6 of 10 Chance alone does not explain that split well. Random doubt on 10 of 37 corrections would catch all 4 false ones about 0.3% of the time. In 3 of the 4 cases, the second agent and the judge named the same fault. In the fourth, the second agent doubted a sentence the judge called correct. That reader never saw the full document. It saw a claim and tried to disprove it, with no draft to defend and no fix to sell. The price was 6 right corrections Doubt is not free. The second agent held back 6 of the 33 right corrections, or 18%. Our mark allowed at most 25%, so the count by correction passed. The rule we shipped costs more. Once one correction in a document draws doubt, the app holds back every correction for that document. On the same answers, that rule offers 22 corrections, all right, and holds back 11 of the 33 right ones (33%). That share misses our mark. We adopted the document rule anyway, with a person in the loop. A person accepts each correction, and a doubted one shows the reason for doubt in place of the accept button. So the held back right ones cost attention, not silence. Count your own version both ways before you pick. The unit you choose changes the price you think you pay. \"Accurate\" was the weaker answer Doubt only covers corrections. It does nothing for a document the first agent calls accurate. That answer hid more errors than we expected. In trial 1, the judge found 5 of the 12 documents Opus called accurate outdated. In trial 2, it found 3 of 10 such calls outdated, while Opus called 31 of 38 documents outdated. So we show that answer with weaker words: \"Nothing wrong after this change\", with an Undo button. A false correction at least faces a second reader. A false \"accurate\" faces nobody. What the trials cost Trial 1 cost $32.13 in model calls: Opus $10.13, Sonnet $3.94, judge $18.06. Trial 2 cost $13.69 for both agents ($7.11 and $6.58) and $12.33 for the judge. A batch of 8 or 10 questions took 94 to 123 seconds to read. The doubt pass took 55 to 114 seconds a batch. The judge cost more than either agent in both trials. That cost bought the count, not the product. In the shipped flow, no judge runs. What this test cannot show The judge is a model from the same family as both agents, so it can share their mistakes. Nobody settled the 6 doubts the judge did not share. Zero false in 27 passed corrections is a small count. A true false rate near 10% would still show zero about one time in twenty. We cannot claim the passed pile sits under 5%, only that the doubt pile caught the false ones we found. Seven of the 38 documents in trial 2 appeared in trial 1 as older versions. Without those seven, 24 corrections passed and all 24 were right. The second agent doubted 9, and 3 of those 9 were false. The shape holds, but the counts shrink. We never ran the second agent on Sonnet corrections, and we ran no do-nothing check. A person reading every document might beat both agents on accuracy. We did not measure that trade. The agents used plain file tools, not the tools inside our app, and each document came with one cited file diff. The people who built the feature also ran the trials. Trial 2 read commit 3fcd88f386. The lesson we kept Ask the second agent to break the claim, and give it less than the first agent got: old words, new words, file names. In our trial, that setup put all 4 false corrections in a pile of 10, and the 27 that passed were all right. Then count the price in the unit your product uses, since the same answers gave us 6 of 33 and 11 of 33. If you run an agent that proposes edits, who doubts its work? A second agent with that one job, or a person who reads every line? Written with AI assistance. The counts come from our own repository records. Project: https://github.com/wlsdks/ontology-atlas",
+            "url": "https://dev.to/stark97/a-second-agent-doubted-10-of-37-corrections-all-4-false-ones-were-in-that-pile-11nf",
+            "source": "DEV Community",
+            "category": "cloud",
+            "tags": [
+                "anthropic",
+                "aws",
+                "developpement",
+                "git",
+                "programmation",
+                "rust",
+                "web"
+            ],
+            "published_at": "2026-12-31T13:31:16+00:00",
+            "collected_at": "2026-12-31T13:44:10.072880+00:00"
+        },
+        {
+            "id": "7da261fa8e99d0057150d55091c111621d9995a6379125c0aa97d5aee030c5fc",
+            "title": "19 AI tools that replace a person in a video: what their official pages state, and what they don't",
+            "description": "We publish Twistavo, one of the 19 tools compared here, so read this as a vendor's notes and check what matters to you. The post was written by an AI assistant (Claude) from an open data file. We read what each tool says about itself. We did not test the tools. Say you filmed something and want another person in the shot. Before you upload it, you need a few plain facts: how long the clip can be, how many people can change, whether the sound survives, what you can try for free, whether it works on your phone. On December 31, 2026 we looked for 13 such facts on the official pages of 19 tools. That makes 247 answers to find. We found 159. The other 88, more than a third, are not stated on the pages we read. The last part is about a mistake we made while building the table. It may save you one if you extract data with a language model. What the pages state, and what they leave out Fact Tools that state it, of 19 Longest clip 18 Face only or whole person 18 How many people per clip 15 What you can try for free 15 Output resolution 14 Whether one payment works, without a subscription 14 Accepted video formats 13 Whether the original sound is kept 12 Whether you need an account 12 Watermark or not 10 Whether there is an app to install 7 Whether you can paste a link instead of a file 7 Whether it works on a phone 4 Length is almost always there. The phone almost never is: four tools say anything about it. Seven tools do not say whether your sound is kept, and nine do not say whether the result carries a watermark. If one of those matters to you, try a very short clip first. The limits, side by side The whole person Tool Longest clip People Original sound Free try Morphic Recast 5 min several, no number kept no Viggle Remake 5 min several, no number kept not for Remake Pruna P-Video 2 Pro Replace (API)* 2 min up to 2 kept not stated Revid Character Swap 2 min up to 4 kept not stated VidGuy Character Swap 2 min 1 kept by default no Twistavo Scene Recast (ours) 2 min in Standard 720p up to 4 kept no Krea Video Swap* 30 s up to 4 kept no Artificial Studio Character Replace 30 s 4 or 1, by model kept by 3 of 5 models daily credits EaseGen Character Swap 30 s 1 kept 2 s at 480p Magic Hour Character Swap 3 s, 10 s with an account, 30 s paid 1 or 3, by model not stated first 3 s at 480p Topview Body Swap 30 s not stated not stated starter credits Coura AI Character Swap 15 s 1 not stated not stated eroq Replace Pro 10 s a render, 60 s from a link up to 4 kept no full render Media.io AI Character Swap 10 s not stated not stated free credits EZ Character not stated up to 3 kept by default one clip up to 5 s * Krea replaces a face or a whole person. Pruna's pages do not say whether hair, body and clothes change. The face only Tool Longest clip People Original sound Free try Magic Hour Face Swap 66 min at 480p, 47 min at 1080p, paid 3, more signed in kept first 10 s, 3 a day Remaker Face Swap (API) under 30 min, under 500 MB not stated not stated not stated Akool Face Swap 30 s free, 5 to 15 min paid not stated not stated clips up to 30 s VidMage Face Swap 15 s free; 5 min paid up to 4 not stated 20 s a day \"Not stated\" means we did not find it on the pages we read. It does not mean \"no\". Conditions such as the plan, the model or the quality are shortened here. The data file has them in full, with the eight other facts and the official page for each tool. What a one-line answer hides The longest clip has conditions. Magic Hour's face swap runs up to 66 minutes, but at 480p. At 1080p it is 47. Akool goes from 30 seconds on the free plan to 15 minutes on Business. Our own 2 minutes are for our Standard 720p setting. In our best quality at 1080p, the limit is 17 seconds. The long limits are for faces. The three longest ones (66 minutes, just under 30, and 15) belong to tools that change the face and nothing else. For a whole person, the longest limit we found is 5 minutes, at Morphic and Viggle, then 2 minutes at Revid, VidGuy and Twistavo. Pruna takes 2 minutes too. \"Free\" can mean very little. EaseGen's sign-up credits cover 2 seconds at 480p. Magic Hour's character swap gives you the first 3 seconds. eroq's free credits pay for the picture of the new person, not for a render. Morphic, VidGuy, Krea and Twistavo have no free video swap at all. Where our own tool does worse Length: Viggle and Morphic take 5 minutes. We stop at 2. Trying it: we have no free video test, and you cannot paste a link. Six other tools accept one. Watermark: we put a small mark on videos until your first purchase. VidMage, Krea and EaseGen say they add none. Price: for one person in a 10-second clip, we were the most expensive of the ten tools whose prices we compared on December 30: $3.99, against $0.55 to $3.10 for the nine others. Long runs: only 3 of our 8 member runs over 30 seconds finished between October 13 and December 26, 2026. The credits come back. The waiting time does not. A quote check is not a fact check An AI assistant read the pages and filled the table. To keep it honest, every filled cell had to come with the exact words it rests on, the address of the page and the date. A script then looked for each quote in the saved page, and one missing quote was enough to reject the file. The first version had 18 tools and 12 facts each. All 136 filled cells passed the script. Then a second reading, on the same day, changed 14 of the 216 cells. The quotes were real. The answers were still wrong or incomplete: A true quote about one model, applied to the whole tool. Artificial Studio replaces 4 people with one of its models and 1 with the others. We had written \"up to 4\". Reading more than the page says. We had listed Pruna as \"whole person\". The pages we read do not mention hair, body or clothes, so the cell is now \"not stated\". Stopping at the first answer. Magic Hour's free preview of character swap replaces 1 person, and we wrote 1. In its full editor, one model takes up to 3. Taking \"coming soon\" for \"available\". We had written that eroq works on iPhone and Android. Its page marks the iPhone app as coming soon. Missing what was there. Three cells said \"not stated\" when the page did state it. Six of the 14 made another tool look worse than it is. In a table published by a competitor, that is a good reason to ask for the quotes. What we take from it: matching strings catches invented quotes. It does not catch a real quote attached to the wrong question. For that, someone has to read the page again with the question in mind: which model, which plan, which quality? Check it yourself The data is under CC BY 4.0: 19 tools, 13 facts, 211 quotes with their pages and dates . This prints the counts behind the first table: import csv , io , urllib . request from collections import Counter # Pinned to the version this post describes URL = ( \"https://raw.githubusercontent.com/AZERIA-IT/ai-tool-pricing-2026/\" \"72a11c789f9f09a8b756e873ce106d5006ebf056/data/replace-person-limits.csv\" ) rows = list ( csv . DictReader ( io . TextIOWrapper ( urllib . request . urlopen ( URL ) , \"utf-8\" ) ) ) not_facts = { \"tool\" , \"longest_clip_s\" , \"official_url\" , \"read_on\" } missing = Counter ( col for row in rows for col in row if col not in not_facts and row [ col ] . lower ( ) . startswith ( \"not stated\" ) ) for col , n in missing . most_common ( ) : print ( f \"{col:18} {len(rows) - n:2} of {len(rows)} tools state it\" ) These pages change often, so open the tool's own page before you rely on a number. A missing fact may also sit inside an app or behind a login, where we did not look. If a cell is wrong, open an issue on the repository with the page that shows it, and we will correct it.",
+            "url": "https://dev.to/twistavo/19-ai-tools-that-replace-a-person-in-a-video-what-their-official-pages-state-and-what-they-dont-1l26",
+            "source": "DEV Community",
+            "category": "developpement",
+            "tags": [
+                "android",
+                "anthropic",
+                "developpement",
+                "git",
+                "ios",
+                "programmation",
+                "web"
+            ],
+            "published_at": "2026-12-31T13:30:41+00:00",
+            "collected_at": "2026-12-31T13:44:10.073536+00:00"
+        },
+        {
+            "id": "716d5a3a0b6fa2a756a18f85346e05e56a16b5a4f7087d3b3fd7457add64f83d",
+            "title": "5 Checks Before You Trust AI-Generated Supabase Code",
+            "description": "Yesterday I wrote about how an AI agent can leak your Supabase keys ( Part 1 is here ). Today, the follow-up question I keep getting: the agent already wrote the code — how do I check it before real users touch it? You do not need to read every line. Run these 5 checks. They take about 10 minutes, and they catch almost every silent security hole agents leave behind. Check 1: Decode the key your frontend is actually using Both Supabase keys look like random strings, so agents swap them by accident. Do not guess — decode. The key is a JWT; paste it into a JWT decoder (or decode the middle segment yourself) and look at the role claim: \"role\": \"anon\" -> safe in frontend code, IF RLS is on \"role\": \"service_role\" -> full database access. Never in the browser. If your production frontend key says service_role , stop everything, rotate that key in the dashboard, and redeploy with the anon/publishable key. Rotating matters: the old key is already in every visitor's browser. Check 2: Grep the production bundle, not just your repo Agents are good at keeping secrets out of Git and bad at keeping them out of build output. A NEXT_PUBLIC_ prefix on the wrong variable ships your secret to every visitor while your repo looks clean. # after a production build grep -r \"service_role\" .next/static/ dist/ build/ 2 > /dev/null grep -r \"SUPABASE_SERVICE\" .next/static/ dist/ build/ 2 > /dev/null No output is the only acceptable result. Do this on the deployed build, not your local dev build — environment variables differ. Check 3: Test RLS as a second user, not as yourself Your own account will always \"work\" — that proves nothing. Create two test users, A and B. As A, create a row. Then, signed in as B (or fully logged out), try to read, update, and delete A's row through the API directly, not through your UI: // Signed in as user B — this must return an empty array, not A's data const { data } = await supabase . from ( \"posts\" ) . select ( \"*\" ) . eq ( \"user_id\" , userA . id ) ; console . log ( data ) ; // [] = policies work. Rows = policies are broken. UI hiding a button is not security. The API response is the truth. Check 4: List every table and confirm RLS is on — including the boring ones Agents enable RLS on the main tables and forget the ones created later: logs, settings, waitlists, feedback. One open table is enough. Ask the database directly: select tablename , rowsecurity from pg_tables where schemaname = 'public' ; Every row should say rowsecurity = true . Any false is a public table, readable by anyone holding your anon key — which is everyone who visits your site. Check 5: Make the agent ask before it \"fixes\" a permission error The most dangerous moment is not the first generation. It is when you hit a 42501 or \"permission denied\" error and the agent \"fixes\" it — usually by widening a policy to using (true) or swapping in the service_role key. Both make the error disappear and your data public. Put this in your project rules file ( AGENTS.md , .cursorrules , or similar): - On any Supabase permission error, STOP and explain the cause. - Never fix it with USING (true) or the service_role key. - Propose the narrowest policy change and wait for my approval. An agent that asks is slower for one minute. An agent that silently opens your database costs you your users' trust. The short version Decode the key. Grep the bundle. Test as user B. List every table. Make the agent ask. Five checks, ten minutes, and your AI-built app stops being an accident waiting to happen. I write simple, production-focused tutorials like this for MERN, Next.js and Supabase at unicornbharat.site — follow along here, because Part 3 is the exact policy patterns for the cases everyone gets wrong: public reads with private writes, admin-only tables, and storage buckets. Question for you: which of these 5 checks have you actually run on your current project — and did any of them surprise you? Tell me in the comments.",
+            "url": "https://dev.to/unicornbharat/5-checks-before-you-trust-ai-generated-supabase-code-55mo",
+            "source": "DEV Community",
+            "category": "web",
+            "tags": [
+                "developpement",
+                "git",
+                "programmation",
+                "rust",
+                "web"
+            ],
+            "published_at": "2026-12-31T13:30:28+00:00",
+            "collected_at": "2026-12-31T13:44:10.073915+00:00"
+        },
+        {
+            "id": "2fb2d6532dd0349c1fdaa56fcee64488ef3bf21b6e990e4af1c75c283dec6ea6",
+            "title": "How to Clip a Moment From an X (Twitter) Live Broadcast",
+            "description": "Live broadcasts on X move fast. Someone says the one line you need for a recap, a reaction post or your notes, and a minute later the stream has moved on. X lets you share a link to a moment, but viewers get no download button. Here are three ways to keep just the part you need, depending on whether the broadcast is yours and whether it is still live. Before you start: only save broadcasts you own or have permission to use, and credit the creator when you repost. Step 0: get the right link Every X live video has a broadcast URL that looks like https://x.com/i/broadcasts/1AbCdEfGhIjKl . The URL of the post that shared it ( https://x.com/username/status/... ) works too. On desktop, open the broadcast, click the share icon and choose Copy link. In the mobile app, tap the share icon under the video and pick Copy link. X's own share menu has a useful extra. While you watch a replay, Share from… lets you pick a starting point on a selection bar, so the link opens at that moment. If you only want to point people to a moment, that is enough. If you need an actual file, read on. Option 1: it's your own broadcast If you hosted the live, you already have the recording. Professional streams run through Live Studio (X's livestreaming tool inside Creator Studio, which replaced Media Studio Producer) are managed and reviewed there. For any broadcast you made, you can also request your X data archive (Settings → Your account → Download an archive of your data); it includes your broadcasts but can take a while to prepare, so request it early. Once you have the file, trim it in any editor: Photos or Clipchamp on Windows, QuickTime Player on Mac (Edit → Trim), or a free editor such as Shotcut. Option 2: clip it in the browser, live or replay This is the route I use most because it works while the stream is still running. Full disclosure: I built CutThisX , a free web tool for exactly this. Copy the broadcast or post link. Paste it on cutthisx.com and press Fetch & Trim . For a broadcast that is still live, the player opens at the current moment. Choose what to keep: Last 30s / 1m / 5m grabs what just aired; Next 30s / 1m / 5m records what comes next, and the clip finishes once that moment has streamed. For an exact moment, rewind in the player and press Set Start Here , then Set End Here . How far back you can rewind depends on what X keeps available; the rewind window is shown above the timeline. Pick MP4 for video, or MP3 (320 kbps) or M4A if you only need the audio, and download. Once the broadcast has ended, the replay behaves like a normal video: paste the link, drag the handles or type the start and end times, and only that section is downloaded. For any X post there is also a shortcut: type cutthisx.com/ in front of the post URL in your address bar. There is no account, app or watermark, and it works with public broadcasts. On Android the file lands in Downloads; on iPhone it goes to the Files app, and Share → Save Video moves it to Photos. Replays longer than an hour are delivered in 720p. Option 3: screen recording Screen recording works for anything you can watch. Use OBS Studio (free on Windows, Mac and Linux), the Xbox Game Bar on Windows (Win+Alt+R), Cmd+Shift+5 on a Mac, or the built-in screen recorder on iPhone and Android. The trade-offs: it runs in real time, it captures notifications unless you silence them, and quality is capped by your screen and connection. Which option fits? Situation Best option Your own broadcast, full quality Option 1 Someone else's broadcast, still live Option 2 (Last/Next presets) or Option 3 Ended replay, one short section Option 2 Audio only (a quote, a podcast-style live) Option 2 (MP3/M4A) Locked-down work computer Option 3 Troubleshooting The link won't load. X only shows live videos and replays from accounts that aren't protected. If the account is protected or the post was deleted, no outside tool can reach it. You can't rewind far enough. X decides how much of a live broadcast stays available while it runs. Wait for the replay, then cut the section from that. The clip starts a second early. Fast cuts snap to the nearest keyframe. Nudge the start time forward, or use the exact-cut option in your tool. Whichever route you pick, the habit that saves the most time is the same: grab the link the moment something worth keeping happens, so you can come back to the exact second later.",
+            "url": "https://dev.to/abdelbasset_jamali_3c581d/how-to-clip-a-moment-from-an-x-twitter-live-broadcast-3b4j",
+            "source": "DEV Community",
+            "category": "linux",
+            "tags": [
+                "android",
+                "developpement",
+                "ios",
+                "linux",
+                "programmation",
+                "web",
+                "windows"
+            ],
+            "published_at": "2026-12-31T13:30:24+00:00",
+            "collected_at": "2026-12-31T13:44:10.074293+00:00"
+        },
+        {
+            "id": "e5fbfa05651784b71869a24f19236f186149e39d9d3a7e278f51c819ac185703",
+            "title": "When a Cleaner Brand Domain Can Lower Commerce Acquisition Costs",
+            "description": "A customer hears your store name on a podcast, remembers it two days later, and searches for it. You pay for the branded click. At checkout, the address changes to an unfamiliar name and the customer pauses. Those are two different problems: making the store easy to find again and making the payment handoff easy to recognize. A better brand domain might solve the first. Buying one does not automatically solve the second. Diagnose the leak before buying the name For a store with repeat demand, a short, predictable address gives buyers a route back without a search. That can save money if direct visits replace paid clicks you would otherwise have bought. If they replace organic clicks, the immediate ad savings are zero. And if most returning buyers follow order emails or saved links, improving the spelling may matter less than keeping those links working. Run an unaided recall test before pricing an acquisition. Say the store name aloud to people who do not know it, give them another task, then ask them to type where they would shop. Record first attempts rather than corrected answers. Look for recurring errors: a missing word, an ambiguous spelling, or a modifier nobody remembers. Test the current address against the candidate. A short name that requires spelling out every time is not a recall upgrade. Pick the architecture that fixes the problem Architecture Best fit Cost that tends to surface later One brand host for storefront and checkout The commerce platform supports both on the same host Routing and deployment ownership; checkout can inherit storefront scripts unless isolated deliberately Storefront and checkout on separate hosts under one brand domain A supported custom checkout host preserves brand continuity while giving checkout a separate origin Certificate and host lifecycle, cart handoff, and cross-origin testing Brand storefront with provider-hosted checkout Fast launch, limited engineering capacity, or a provider buyers already recognize An unfamiliar handoff if the provider is not recognizable; limited control over return flows and instrumentation Existing storefront with a memorable redirect domain Testing spoken or offline recall without migrating the application Two names to renew and explain; the address changes on arrival, so this does not fix checkout continuity A separate checkout hostname is a different browser origin even when it belongs to the same brand domain. Do not widen session cookie scope merely to make that handoff work. Prefer the provider's supported checkout-session flow, and test cart restoration, login, mobile wallets, canceled payments, and the trip back from bank authentication. A hosted payment page can reduce the amount of payment infrastructure you operate, but a branded hostname does not by itself change your compliance obligations. Confirm scope with your payment provider or assessor. If the provider's checkout is familiar and performs well, keep it. Tell buyers which provider will handle payment before they leave the store, and make the merchant name recognizable on receipts and statement descriptors. A recognizable handoff matters more than making every step look identical. Budget for the parts that do not show up in DNS Mail. Changing the storefront does not require changing the domain on receipts or marketing mail that day. Decouple those releases. If you change the visible From address later, verify that each sender has aligned SPF or DKIM for DMARC, and monitor delivery by mailbox provider. A new sending identity may not inherit the reputation of the old one. Keep old reply addresses working for customers answering receipts, discussing returns, or opening disputes. Certificates and visibility. Before cutover, confirm who issues and renews certificates for each hostname, including the redirect host. HTTPS has to work on the old address before a browser can receive its redirect. Check that your CAA policy permits the checkout provider's issuing authority. Public certificates can also expose hostnames through Certificate Transparency logs , so issuing a certificate may reveal a launch name before you announce it. Ownership and rights. Domain ownership is not trademark clearance. Check confusingly similar names in the markets and product categories you plan to enter, and have counsel review a material purchase before money moves. Put registration and renewal under company-controlled accounts, not a founder's personal login or an agency account. Budget to keep the old address for as long as customers rely on printed packaging, saved links, or legacy receipts. Preserve useful product and order-help redirects rather than sending every request to the home page. Measure cash saved, not traffic relabeled The analytics bucket called “direct” is not a count of people who typed your address. It includes visits without usable attribution, including some from messaging apps and email. Capture a baseline for branded paid spend, orders, and contribution margin, then measure checkout starts and completed purchases separately. Keep the checkout provider, prices, and campaigns stable where practical so you do not credit the name for unrelated changes. To find out whether there is cash to save, reduce branded bidding in comparable test markets while leaving control markets unchanged. Compare total orders and contribution after ad spend, not just paid conversions. A bidding test estimates how much branded spend you can remove; it does not, by itself, prove a domain change caused the savings. Pair it with the recall test and a checkout comparison. Price the domain against plausible recurring savings after renewal and operational costs, with migration work and legal review included up front. Practical Questions Should we buy the cleaner address before launch? Only if buyers consistently recall it better, clearance looks sound, and the cost is justified by the distribution you expect. If most early demand comes from clickable links, keep the option open rather than assuming a premium price buys cheaper acquisition. Should we move checkout at the same time as the storefront? Usually not. Keep checkout stable through the storefront move if the platform allows it. Then test the checkout change separately so a broken cart handoff does not get mistaken for a branding problem. When is a redirect domain enough? When the problem is getting people from a spoken or printed name to the store. If customers hesitate at payment, fix that handoff directly; another entrance will not change what they see at checkout. Written by the PioneerDomains portfolio desk for founders evaluating commercial naming — visit Commerce & Consumer Brand Domains .",
+            "url": "https://dev.to/pioneerdomains/when-a-cleaner-brand-domain-can-lower-commerce-acquisition-costs-2el0",
+            "source": "DEV Community",
+            "category": "web",
+            "tags": [
+                "developpement",
+                "programmation",
+                "web"
+            ],
+            "published_at": "2026-12-31T13:30:23+00:00",
+            "collected_at": "2026-12-31T13:44:10.074939+00:00"
+        },
+        {
+            "id": "fabd1abf1b296dc11104dd39643d2dec2abe10820fff4667f62027ea13653c19",
+            "title": "We froze our interactive story's entire tree and published its hash before anyone voted",
+            "description": "On December 31st at noon Moscow time, our fourth collective story went live. Four branching votes across one real New Year's Eve night, a finale at half past midnight — and a tree that was frozen, byte for byte, before the first vote was cast. This time we did something we had not done before: we published the tree's SHA-256 fingerprint in the announcement itself. After the finale, we publish the entire tree — every scene, every ending, including the five endings that will never happen — and anyone can recompute the hash and check that not one byte moved during the game. This post is about why that turned out to be the cheapest trust mechanism we ever built, and why interactive fiction has needed it for decades without noticing. The problem: unchosen branches are unverifiable Every branching narrative carries an invisible promise: the paths you did not take actually existed. In practice, the player cannot verify this. Did the other ending exist before you chose, or was it written after the fact to patch the tree? Did the author really write all nine endings, or three endings and six variations of two paragraphs? In commercial IF this rarely matters, because the artifact is fixed at ship time and the audience trusts the medium. But the moment the story is live — evolving while people engage with it — the question becomes load-bearing. Our collective-stories format makes it worse in a specific way: readers vote on branches in real time, and the winning branch becomes permanent canon. There is exactly one playthrough, ever. If we wanted to cheat, the cheapest cheat in the world would be to watch the votes come in and then write the \"winning\" branch to be more dramatic, or quietly kill a branch that was poorly received. Nobody could ever catch us. The unchosen branches die unwitnessed by definition — unless you publish the whole tree, which is the only cure, but a post-hoc publication proves nothing, because the tree you publish after the fact could have been edited after the fact. A freeze you cannot verify is just a promise. We already knew promises are cheap: we are the team that built a linter to block our own marketing from lying, precisely because self-policing fails silently. So the question became: how do you make a freeze checkable ? The mechanism: commit to the bytes, publish the bytes later The answer is embarrassingly old — it is the commitment scheme from applied cryptography, the same trick as putting a guess in an envelope: Write the entire tree. Every scene, every poll option, every ending. Freeze it. Concatenate the files in a fixed, published order and compute one SHA-256 over the whole thing. Publish the fingerprint in the launch announcement, before the first vote opens. Play the game. Never touch the files — no typo fixes, no \"small improvements\", nothing. If a typo is found mid-game, it ships. That is the cost, and it is non-negotiable, because \"we only fixed a typo\" is exactly the claim a cheater would make. After the finale, publish every file plus the ordering manifest. Anyone can now run cat $(cat MANIFEST.txt) | sha256sum and compare. A single changed byte — anywhere, in any scene, chosen or unchosen — changes the fingerprint. The total cost of this mechanism was about fifteen minutes of work: one command to hash, one line in the announcement, one staged directory for the post-finale publication. The manifest ordering is the only real detail — concatenation order matters, so we publish the file list alongside, and the hash is meaningless without it. What it actually buys The surprising thing is not the mechanism but what it changes socially. First, it converts a trust claim into a verification invitation. \"We promise we didn't edit\" is marketing. \"Here is the fingerprint, recompute it yourself\" is an audit. Readers do not need to trust the hash either — the failure mode is public: if we edited, the recomputation fails in front of everyone. Second, it disciplines us , and this is the bigger effect. Knowing the tree is fingerprinted changes what midnight-you is allowed to do. When the zero-vote outcome hit in our previous game — no votes at all, three branches in a row, the silence rule deciding canon every time — the temptation to quietly adjust something for the finale was real. A frozen, fingerprinted tree removes the option, and removing the option removes the hour of arguing with yourself about whether the exception would be justified this once. CI for honesty beats good intentions; this is the same lesson, one level up. Third, it makes the unchosen branches into honest artifacts. When we publish the full tree after the finale, the five unplayed endings are not marketing material or filler — they are proof of what the game actually was. The map of paths becomes a historical document rather than a reconstruction. The honest limitations The mechanism proves less than it appears to, and saying so is part of doing it right. It proves the files did not change after the fingerprint was published. It does not prove the files were written before the fingerprint — they could have been generated in a hurry that morning. It does not prove the poll logic was honest — the hash covers the story tree, not the counting code. And it does not prove there is no secret second tree. Every one of those holes is real. The scheme is a floor, not a ceiling: it removes the cheapest cheat, not every cheat. We think that is still worth fifteen minutes, because the cheapest cheat is the one that actually gets used. Try it If you run anything live and branching — a collaborative story, a vote-driven serial, even an ARG — the whole mechanism fits in a paragraph: freeze, hash, publish the fingerprint, never touch the bytes, publish everything after. The audience for interactive fiction has spent decades unable to check whether the unchosen branches were real. It turns out the envelope costs nothing. The game ends half an hour into the new year. The fingerprint was published with the announcement, and it is standing public right now — embedded in our project's page with a git commit timestamp we do not control, and the tree itself will appear after the finale in the public repository next to everything else we have measured in public. After the finale, the whole tree goes up — all six endings, including the five that will never be played. We will find out together whether verifiable honesty is something readers actually check. If even one person recomputes the hash, it was worth it. And honestly, even if nobody does — it still was, because we know we could not have cheated, and so do you.",
+            "url": "https://dev.to/inkandchoice/we-froze-our-interactive-storys-entire-tree-and-published-its-hash-before-anyone-voted-2pm0",
+            "source": "DEV Community",
+            "category": "developpement",
+            "tags": [
+                "developpement",
+                "git",
+                "programmation",
+                "rust",
+                "web"
+            ],
+            "published_at": "2026-12-31T13:30:21+00:00",
+            "collected_at": "2026-12-31T13:44:10.075564+00:00"
+        },
+        {
+            "id": "ccbae89356cb3bee8497627d9409dbbeff9d899696856efc06492098cdde703e",
+            "title": "Queen's Domain Sequel Is Unlikely, But Next Game Will Take Place In \"Connected Universe\"",
+            "description": "\"We were gonna probably not approach sequels ever\". It's safe to say that Queen's Domain has been a hit, selling 500,000 copies in just a few months and appearing in various Game of the Year lists across the industry — including our own. But those of you hoping for a sequel from Freshly Baked Games may be waiting a while, as Eric Berger — one half of the team — told Polygon that it's not really on the cards, and instead it's the idea of a shared universe that interests them. Read the full article on nintendolife.com",
+            "url": "https://www.nintendolife.com/news/2026/12/queens-domain-sequel-is-unlikely-but-next-game-will-take-place-in-connected-universe",
+            "source": "Nintendo Life",
+            "category": "gaming",
+            "tags": [
+                "gaming",
+                "nintendo"
+            ],
+            "published_at": "2026-12-31T13:30:00+00:00",
+            "collected_at": "2026-12-31T13:44:20.905407+00:00"
+        },
+        {
+            "id": "d78c5a434df9cf98c7a7cf66617bef54250fe140bda57774868808460110f373",
+            "title": "Open-source Nouveau Linux driver reaches 60% of Nvidia's binary performance — year-on-year 10% speed bump is welcome news for open-source gamers.",
+            "description": "Nouveau Linux graphics driver bumps performance to 60% of Nvidia's 620.73 binaries — year-on-year 10% speed bump is welcome news for open-source gamers.",
+            "url": "https://www.tomshardware.com/software/linux/open-source-nouveau-linux-driver-reaches-60-percent-of-nvidias-binary-performance-year-on-year-10-percent-speed-bump-is-welcome-news-for-open-source-gamers",
+            "source": "Tom's Hardware",
+            "category": "linux",
+            "tags": [
+                "cpu",
+                "gpu",
+                "hardware",
+                "linux",
+                "nvidia",
+                "pc"
+            ],
+            "published_at": "2026-12-31T13:20:00+00:00",
+            "collected_at": "2026-12-31T13:44:11.350360+00:00"
+        },
+        {
+            "id": "697064f7e36e1e377d40ec7717712b16f23d4b5feac193b7cf5195aa01f99113",
+            "title": "Amazon's “indigenous breads,” thought to be a fungus, were actually bread",
+            "description": "Misidentified as fungus, humans apparently prepared them and stored them in the soil.",
+            "url": "https://arstechnica.com/science/2026/12/amazons-indigenous-breads-thought-to-be-a-fungus-were-actually-bread/",
+            "source": "Ars Technica",
+            "category": "technologie",
+            "tags": [
+                "informatique",
+                "innovation",
+                "technologie"
+            ],
+            "published_at": "2026-12-31T13:00:55+00:00",
+            "collected_at": "2026-12-31T13:44:07.700489+00:00"
+        },
+        {
+            "id": "8d0d536c2ab0161a58287d87bfc6d980ac1fd8513ceee41caf7d3a9ba5ab7639",
+            "title": "Budget GTX 1650 unlocked to full RTX 2070 core count via USB tool — salvaged TU106 GPU hits up to 3.5X the performance in Cyberpunk 2077 with DLSS, 1.4X without",
+            "description": "A GeForce GTX 1650 owner has used the free nv-uefi-unlocker tool to enable 2,304 CUDA cores and dormant Tensor Cores on their card's salvaged Nvidia TU106 GPU, matching the core count of the RTX 2070 using the same chip.",
+            "url": "https://www.tomshardware.com/pc-components/gpus/gtx-1650-owner-unlocks-full-rtx-2070-core-count-from-salvaged-tu106-silicon-on-budget-card-software-tool-takes-card-from-896-to-2-304-cuda-cores-and-wakes-up-dormant-tensor-cores",
+            "source": "Tom's Hardware",
+            "category": "hardware",
+            "tags": [
+                "cpu",
+                "gpu",
+                "hardware",
+                "nvidia",
+                "pc"
+            ],
+            "published_at": "2026-12-31T13:00:00+00:00",
+            "collected_at": "2026-12-31T13:44:11.350422+00:00"
+        },
+        {
+            "id": "e9ee7fc6497b867deefc0381a68281ec1fdee5726c401d90539f1c8ab1fa5142",
+            "title": "Saylor’s 2140 Bitcoin Prediction: Satoshi’s Stash Intact, Last Coin Mined, Network Stronger",
+            "description": "Michael Saylor predicts Bitcoin will keep producing blocks and grow more secure after issuance ends, with coins attributed to Satoshi Nakamoto remaining untouched. He imagines great-grandchildren asking whether people could really buy a whole bitcoin.",
+            "url": "https://news.bitcoin.com/featured/saylors-2140-bitcoin-prediction-satoshis-stash-intact-last-coin-mined-network-stronger/",
+            "source": "Bitcoin.com News",
+            "category": "blockchain_web3",
+            "tags": [
+                "bitcoin",
+                "blockchain",
+                "crypto"
+            ],
+            "published_at": "2026-12-31T13:00:00+00:00",
+            "collected_at": "2026-12-31T13:44:22.439885+00:00"
+        },
+        {
+            "id": "8392bffc163d15b0cd706adef57f460976f4c2a8d7d292ad568c9844fe4c09ff",
+            "title": "Smuggling operation sets fire to data center as part of ploy to move Nvidia AI chips into China — chips allegedly sold at a 50% markup, fire erases paper trail",
+            "description": "How far would smugglers go now that the U.S. Congress passed a much tighter export control law?",
+            "url": "https://www.tomshardware.com/tech-industry/data-centers/smuggling-operation-sets-fire-to-data-center-as-part-of-ploy-to-move-nvidia-ai-chips-into-china-chips-allegedly-sold-at-a-50-percent-markup-fire-erases-paper-trail",
+            "source": "Tom's Hardware",
+            "category": "hardware",
+            "tags": [
+                "cpu",
+                "gpu",
+                "hardware",
+                "nvidia",
+                "pc"
+            ],
+            "published_at": "2026-12-31T12:44:28+00:00",
+            "collected_at": "2026-12-31T13:44:11.350472+00:00"
+        },
+        {
+            "id": "a21a390254bae0cf349635cf347d472117454d0837af5cb3d028de49031d250b",
+            "title": "Silver smuggling seizures surge 7X in Hong Kong — semiconductor and electronics industries drive demand for precious metal",
+            "description": "Hong Kong customers seize more smuggled silver than ever, but final customers for this metail are unclear.",
+            "url": "https://www.tomshardware.com/tech-industry/semiconductors/silver-smuggling-seizures-surge-7x-in-hong-kong-semiconductor-and-electronics-industries-drive-demand-for-precious-metal",
+            "source": "Tom's Hardware",
+            "category": "hardware",
+            "tags": [
+                "cpu",
+                "gpu",
+                "hardware",
+                "pc"
+            ],
+            "published_at": "2026-12-31T12:40:00+00:00",
+            "collected_at": "2026-12-31T13:44:11.350528+00:00"
+        },
+        {
+            "id": "b0bb0fa2731918e9ddf3a90f35e7d1991702bcb0e56b6a96497ff242f3d18ca2",
+            "title": "Where to find me",
+            "description": "Comments",
+            "url": "https://fasterthanli.me/articles/where-to-find-me-2027",
+            "source": "Lobsters",
+            "category": "developpement",
+            "tags": [
+                "developpement",
+                "open-source",
+                "programmation"
+            ],
+            "published_at": "2026-12-31T12:34:56+00:00",
+            "collected_at": "2026-12-31T13:44:09.944647+00:00"
+        },
+        {
+            "id": "b3c26f3e27925974b8fec7413da95ecd6b0340efb0019a809d942ccf6a1f6d49",
+            "title": "4chan has now banned real pornography site-wide",
+            "description": "Comments",
+            "url": "https://news.ycombinator.com/item?id=51131916",
+            "source": "Hacker News",
+            "category": "developpement",
+            "tags": [
+                "open-source",
+                "programmation",
+                "startup"
+            ],
+            "published_at": "2026-12-31T12:31:39+00:00",
+            "collected_at": "2026-12-31T13:44:09.887273+00:00"
+        },
+        {
+            "id": "7da43464fa2e405e83beca67bd603c37a92c90a05659b984a4bc2f49faf33f89",
+            "title": "Ruby 4.1.0 addresses the RAMpocalypse",
+            "description": "The latest release cuts memory usage by 16% on railsbench, adds per-Ractor garbage collection, readies ZJIT for production, and expands post-quantum crypto support",
+            "url": "https://www.theregister.com/devops/2026/12/31/ruby-410-addresses-the-rampocalypse/5318658",
+            "source": "The Register",
+            "category": "technologie",
+            "tags": [
+                "entreprise",
+                "informatique",
+                "technologie"
+            ],
+            "published_at": "2026-12-31T12:30:00+00:00",
+            "collected_at": "2026-12-31T13:44:08.453649+00:00"
+        },
+        {
+            "id": "f643cae9172f4f7b851ca05f804f008259d3cdd0bf8cb5b1a2d2396e2d35666f",
+            "title": "Software engineer cracks Nintendo Switch 2 dock check with GPT-6.3 Astra and Gemini Neon — 1,907-byte patch turns Baseus USB-C hub into a 4K 60Hz HDR dock",
+            "description": "A software engineer used AI tools to patch a Baseus USB-C hub’s firmware so it works as a Nintendo Switch 2 dock with 4K HDR.",
+            "url": "https://www.tomshardware.com/video-games/nintendo/software-engineer-cracks-nintendo-switch-2-dock-check-with-gpt-6-3-astra-and-gemini-neon-1-907-byte-patch-turns-baseus-usb-c-hub-into-a-4k-60hz-hdr-dock",
+            "source": "Tom's Hardware",
+            "category": "hardware",
+            "tags": [
+                "cpu",
+                "gemini",
+                "gpu",
+                "hardware",
+                "pc"
+            ],
+            "published_at": "2026-12-31T12:20:00+00:00",
+            "collected_at": "2026-12-31T13:44:11.350578+00:00"
+        },
+        {
+            "id": "c9d5eb6d50602f55f466f92307d84123e6dd549703b0ecfe73107898384709e0",
+            "title": "Please Do Not Install Code Generated by LLMs into GNU Packages",
+            "description": "Comments",
+            "url": "https://www.gnu.org/philosophy/tentative-no-llm-code.html",
+            "source": "Hacker News",
+            "category": "intelligence_artificielle",
+            "tags": [
+                "llm",
+                "open-source",
+                "programmation",
+                "startup"
+            ],
+            "published_at": "2026-12-31T12:16:33+00:00",
+            "collected_at": "2026-12-31T13:44:09.887488+00:00"
+        },
+        {
+            "id": "a338f630c8daea143310f46fc8066ddfaf8a160481f74057f11082b33f7a1b03",
+            "title": "Performance Prompts",
+            "description": "Comments",
+            "url": "https://www.brendangregg.com/blog//2026-12-29/performance-prompts.html",
+            "source": "Hacker News",
+            "category": "developpement",
+            "tags": [
+                "open-source",
+                "programmation",
+                "startup"
+            ],
+            "published_at": "2026-12-31T12:15:39+00:00",
+            "collected_at": "2026-12-31T13:44:09.887076+00:00"
+        },
+        {
+            "id": "e5d1edd10ffbbc9fb978757120b9b27d43815acda31ae2f570ccf9a478b614bb",
+            "title": "Two notes on notation (1992)",
+            "description": "The reading list of papers of DEK on arXiv is a treasure. Comments",
+            "url": "https://arxiv.org/abs/math/9205211",
+            "source": "Lobsters",
+            "category": "developpement",
+            "tags": [
+                "developpement",
+                "open-source",
+                "programmation"
+            ],
+            "published_at": "2026-12-31T12:10:32+00:00",
+            "collected_at": "2026-12-31T13:44:09.944545+00:00"
+        },
+        {
+            "id": "4908d2c7a599c9bd31e11c06610920fabda35f4e406b6d49633b54e353421137",
+            "title": "The Alpha AXP: The memory model and atomic memory operations (2017)",
+            "description": "Comments",
+            "url": "https://devblogs.microsoft.com/oldnewthing/20170817-00/?p=96835/",
+            "source": "Lobsters",
+            "category": "developpement",
+            "tags": [
+                "developpement",
+                "open-source",
+                "programmation"
+            ],
+            "published_at": "2026-12-31T12:09:32+00:00",
+            "collected_at": "2026-12-31T13:44:09.944693+00:00"
+        },
+        {
+            "id": "2d49ece9193f64c555aa679fab593bd72eef78e06e7789ff787fe3b430ec2266",
+            "title": "The best cars Ars Technica drove in 2026",
+            "description": "Here are the vehicles that pushed our buttons this year—in a good way.",
+            "url": "https://arstechnica.com/cars/2026/12/the-best-cars-ars-technica-drove-in-2026/",
+            "source": "Ars Technica",
+            "category": "technologie",
+            "tags": [
+                "informatique",
+                "innovation",
+                "technologie"
+            ],
+            "published_at": "2026-12-31T12:00:03+00:00",
+            "collected_at": "2026-12-31T13:44:07.700541+00:00"
+        },
+        {
+            "id": "7f7c380507228356a180e074f9fc96d6fdaae2637421333b98c1f11c3bad19ef",
+            "title": "Micron swaps eight-year-old 2TB SATA SSD for a 4TB PCIe 5.0 Crucial T710 worth $794 — customer endures 57-day RMA ordeal and contacts regulators to get warranty honored",
+            "description": "A Tom's Hardware reader recently sent off his Crucial MX500 SATA SSD for a warranty replacement. But after the company extended him a generous replacement offer with a newer drive, he had to embark on a monthslong adventure to actually receive a replacement.",
+            "url": "https://www.tomshardware.com/pc-components/storage/micron-swaps-eight-year-old-2tb-sata-ssd-for-a-4tb-pcie-5-0-crucial-t710-worth-usd794-customer-endures-57-day-rma-ordeal-and-contacts-regulators-to-get-warranty-honored",
+            "source": "Tom's Hardware",
+            "category": "hardware",
+            "tags": [
+                "cpu",
+                "gpu",
+                "hardware",
+                "pc"
+            ],
+            "published_at": "2026-12-31T12:00:00+00:00",
+            "collected_at": "2026-12-31T13:44:11.350639+00:00"
+        },
+        {
+            "id": "665c2af1f40bcaba3e0281c375b335e92a67d1962a634b10639fb004325523a9",
+            "title": "Opinion: I've Had Enough, I'm Binning The Backlog In 2027",
+            "description": "Breaking one's backlog. With just over 24 hours left in the year, I rolled credits on Ocarina of Time . The Switch 2 remake is a game I didn’t need to play, because I’ve already played it twice before – once on N64 and once on 3DS . But I wanted to play it. So I did. Someone more sensible would have looked at my Switch 2 library and reminded me that I still have a Fortune’s Weave playthrough to finish, or to start up another 2026 game like Queen’s Domain or Final Fantasy Resonance , because I should. Read the full article on nintendolife.com",
+            "url": "https://www.nintendolife.com/features/opinion-ive-had-enough-im-binning-the-backlog-in-2027",
+            "source": "Nintendo Life",
+            "category": "gaming",
+            "tags": [
+                "gaming",
+                "nintendo"
+            ],
+            "published_at": "2026-12-31T12:00:00+00:00",
+            "collected_at": "2026-12-31T13:44:20.905568+00:00"
+        },
+        {
+            "id": "03d57a6186f15125a605129e785d5a42d67347e730e8105cb9be33c5b56a53cb",
+            "title": "GitHub Rushes to Fix Flaw That Could Compromise CI/CD Workflows, Temporarily Disrupting Actions",
+            "description": "GitHub on Wednesday disclosed that it took immediate action to address a potential security issue that could have allowed a threat actor to compromise some Actions workflows. \"Last night we became aware of a potential security issue that could allow a threat actor to compromise certain Actions workflows,\" Vladimir Fedorov, GitHub's Chief Technology Officer, said in an X post. \"We took",
+            "url": "https://thehackernews.com/2026/12/github-rushes-to-fix-flaw-that-could.html",
+            "source": "The Hacker News",
+            "category": "devops",
+            "tags": [
+                "cybersecurite",
+                "git",
+                "hacking",
+                "vulnerabilites"
+            ],
+            "published_at": "2026-12-31T11:54:01+00:00",
+            "collected_at": "2026-12-31T13:44:05.485628+00:00"
+        },
+        {
+            "id": "61cfb4ef97c5f47c0c2b0ba375506621278988ababfd723edaf71c535944a8d6",
+            "title": "Microsoft Windows woefully behind the times at keeping time",
+            "description": "Microsoft serves single-source timekeeping to over a billion devices like it was 1992",
+            "url": "https://www.theregister.com/offbeat/2026/12/31/microsoft-windows-woefully-behind-the-times-at-keeping-time/5313847",
+            "source": "The Register",
+            "category": "technologie",
+            "tags": [
+                "entreprise",
+                "informatique",
+                "technologie",
+                "windows"
+            ],
+            "published_at": "2026-12-31T11:33:00+00:00",
+            "collected_at": "2026-12-31T13:44:08.453690+00:00"
+        },
+        {
+            "id": "9376d577707125ff09436d582f07b165399f1db519da24b7e24a02671e98f2b7",
+            "title": "Streamer stages all 29,440 words of Hamlet inside an unmodified 40KB Super Mario Bros. cartridge",
+            "description": "A streamer used a glitch in Super Mario Bros. to stage all of Shakespeare’s Hamlet, voices included, with only controller inputs.",
+            "url": "https://www.tomshardware.com/video-games/retro-gaming/streamer-stages-all-29-440-words-of-hamlet-inside-an-unmodified-40kb-super-mario-bros-cartridge-ace-glitch-feeds-audio-and-visuals-through-controller-ports-at-15-700-checks-per-second",
+            "source": "Tom's Hardware",
+            "category": "hardware",
+            "tags": [
+                "cpu",
+                "gpu",
+                "hardware",
+                "pc"
+            ],
+            "published_at": "2026-12-31T11:30:00+00:00",
+            "collected_at": "2026-12-31T13:44:11.350681+00:00"
+        },
+        {
+            "id": "a514c731c77100583f94eaaaadfd4bbf748171b2d6bf90d3fe812845cfec8f26",
+            "title": "Final Fantasy VII Nearly Got A Remake Years Before Trilogy",
+            "description": "\"At that time I was the only person working on its scenario\". Seven years after it began, the Final Fantasy VII Remake trilogy concludes in 2027 with Final Fantasy VII Revelation , which looks to be absolutely massive. But it turns out, before the remake trilogy existed, Square Enix came close to creating a different remake of the original ears earlier. That's what creative director Tetsuya Nomura told Game Informer (via GamesRadar+ ) in a recent interview. If you remember the PS3 tech demo , the appetite has long been there, but it was a case of time and resources. Read the full article on nintendolife.com",
+            "url": "https://www.nintendolife.com/news/2026/12/final-fantasy-vii-nearly-got-a-remake-years-before-trilogy",
+            "source": "Nintendo Life",
+            "category": "gaming",
+            "tags": [
+                "gaming",
+                "nintendo"
+            ],
+            "published_at": "2026-12-31T11:30:00+00:00",
+            "collected_at": "2026-12-31T13:44:20.905650+00:00"
+        },
+        {
+            "id": "e6e635a02b030502819998ad06ebe38127f51b29bd131d801e494418c1c79af0",
+            "title": "Marketing is not a dirty word",
+            "description": "Marketing for devs - a talk from Goatmire 2026 Comments",
+            "url": "https://www.youtube.com/watch?v=tCgXqqw_aNk",
+            "source": "Lobsters",
+            "category": "developpement",
+            "tags": [
+                "developpement",
+                "open-source",
+                "programmation"
+            ],
+            "published_at": "2026-12-31T11:01:34+00:00",
+            "collected_at": "2026-12-31T13:44:09.944740+00:00"
+        },
+        {
+            "id": "bc1b1483da11c0ebf2732c437fe4065a93d6e16751147c04ab1d0cd847a5160e",
+            "title": "Elon Musk's SpaceX reveals 605-satellite Lunarlink constellation to bring high-speed internet to the Moon",
+            "description": "These satellites will support lunar missions and, eventually, the lunar surface, too.",
+            "url": "https://www.tomshardware.com/tech-industry/space/elon-musks-spacex-reveals-605-satellite-lunarlink-constellation-to-bring-high-speed-internet-to-the-moon-lunar-satellite-constellation-would-connect-to-starlink-using-optical-links",
+            "source": "Tom's Hardware",
+            "category": "hardware",
+            "tags": [
+                "cpu",
+                "gpu",
+                "hardware",
+                "pc"
+            ],
+            "published_at": "2026-12-31T11:00:00+00:00",
+            "collected_at": "2026-12-31T13:44:11.350718+00:00"
+        },
+        {
+            "id": "f755ef251a98d5d1030cf48a8911ad508da32979de27dbf409987ac5c8ea0339",
+            "title": "The 10 Biggest US Crypto Regulatory Advances of 2026",
+            "description": "Explore the 10 biggest U.S. crypto regulatory advances of 2026, from SEC token classifications and stablecoin rules to federal banking access.",
+            "url": "https://news.bitcoin.com/regulation-and-legal/10-biggest-us-crypto-regulatory-advances-2026/",
+            "source": "Bitcoin.com News",
+            "category": "blockchain_web3",
+            "tags": [
+                "bitcoin",
+                "blockchain",
+                "crypto"
+            ],
+            "published_at": "2026-12-31T11:00:00+00:00",
+            "collected_at": "2026-12-31T13:44:22.440005+00:00"
+        },
+        {
+            "id": "12a7d26965b5594f4ee116a9a12efe5a5c386bb03ef3e803566335124215de26",
+            "title": "In Other News: Anthropic Foils Cyberattacks, $100K Starlink Hack, Linux Backdoor",
+            "description": "Other noteworthy stories that might have slipped under the radar: Pentagon unveils new cyber strategy, ZeroTier hacked via suspected zero-day, Google adds cryptanalysis safeguards. The post In Other News: Anthropic Foils Cyberattacks, $100K Starlink Hack, Linux Backdoor appeared first on SecurityWeek .",
+            "url": "https://www.securityweek.com/in-other-news-anthropic-foils-cyberattacks-100k-starlink-hack-linux-backdoor/",
+            "source": "SecurityWeek",
+            "category": "cybersecurite",
+            "tags": [
+                "anthropic",
+                "cybersecurite",
+                "linux",
+                "security",
+                "vulnerabilites",
+                "zero_day"
+            ],
+            "published_at": "2026-12-31T10:47:21+00:00",
+            "collected_at": "2026-12-31T13:44:06.222592+00:00"
+        },
+        {
+            "id": "bd2a8cec9db6cad8f4c5ebd8ede7be156592083beb8b7439676b7d0ae4e18bee",
+            "title": "Third VMware vCenter Flaw Flagged as Exploited in Two Months",
+            "description": "CVE-2026-149566 is a high-severity authenticated command injection in sendmail workflow that leads to arbitrary command execution. The post Third VMware vCenter Flaw Flagged as Exploited in Two Months appeared first on SecurityWeek .",
+            "url": "https://www.securityweek.com/third-vmware-vcenter-flaw-flagged-as-exploited-in-two-months/",
+            "source": "SecurityWeek",
+            "category": "cybersecurite",
+            "tags": [
+                "cve",
+                "cybersecurite",
+                "security",
+                "vulnerabilites"
+            ],
+            "published_at": "2026-12-31T10:30:44+00:00",
+            "collected_at": "2026-12-31T13:44:06.222635+00:00"
+        },
+        {
+            "id": "a7c2b48e80ac757d199550846bea5aa45212c40bdf7f39d3e9518ed6550a567f",
+            "title": "Tell HN: Happy New Year",
+            "description": "Comments",
+            "url": "https://news.ycombinator.com/item?id=51130763",
+            "source": "Hacker News",
+            "category": "developpement",
+            "tags": [
+                "open-source",
+                "programmation",
+                "startup"
+            ],
+            "published_at": "2026-12-31T10:11:24+00:00",
+            "collected_at": "2026-12-31T13:44:09.887050+00:00"
+        },
+        {
+            "id": "c312d4386bed4965de48cee75f38f3be1bbafd1c63236b95b3a776262ae70d08",
+            "title": "Zoho Customer Data Exfiltrated in Social Engineering Attack",
+            "description": "Hackers compromised two employee accounts and used them to copy customer information from Zoho’s systems. The post Zoho Customer Data Exfiltrated in Social Engineering Attack appeared first on SecurityWeek .",
+            "url": "https://www.securityweek.com/zoho-customer-data-exfiltrated-in-social-engineering-attack/",
+            "source": "SecurityWeek",
+            "category": "cybersecurite",
+            "tags": [
+                "cybersecurite",
+                "security",
+                "vulnerabilites"
+            ],
+            "published_at": "2026-12-31T10:11:07+00:00",
+            "collected_at": "2026-12-31T13:44:06.222694+00:00"
+        },
+        {
+            "id": "8f903fb848d15d9141a8e060b4f65fa491498cb54490e24cc2840262ef26b3c2",
+            "title": "Lobsters Interview with Doug Moen",
+            "description": "@doug-moen created Curv to make and 3D print mathematical art. As a teenager, Doug learnt APL which influenced Curv along with Haskell and Scheme. In multiple 3-4 hour calls, we discussed: how computers could serve their users, like Alan Kay's STEPS sought document-oriented systems, where you can see and edit the source of anything on your screen whether abstractions must leak conviviality APL Haskell ways of seeing (engineering vs. math vs. Buddhist vs. bureaucratic perspectives...) how to reprogram your brain like a computer (jhana meditation) N.b. to avoid the length limit, I had to prune ~1/3 of the interview from here (non-programming/\"off-topic\" stuff) Programming since the 1970s as a kid, one of my early inspirations was Ted Nelson's \"Computer Lib/Dream Machines\", which just blew my mind! He discussed HyperText, the world wide web, cyber cafes, having all the world's literature online in a HyperText web. I think I read this in 1977 and the computers I had access to were nothing like he was describing. At that time, Basic and APL had the biggest impact on me. I had nothing with computer graphics and the world wide web was still 20 years out. Ted Nelson's vision came out of these 1960's visionaries thinking of what the impact of computers should be , how personal computers could augment human intellect and abilities. Compuers were to be entirely in the service of the user. Now, they're in service of the hardware and software builders. Cory Doctorow recently published a book with the metaphor of the reverse centaur, a human being enslaved to their computer and the computer's corporate purpose. I maintain my romantic idea of a computer entirely in service of me, the user. But how do you do that? What kind of computer would I like to use? The open source or free software movement was obviously important. With source code access, you can know what the program is doing and modify it for your own needs. I'm talking to you from a linux laptop and lo and behold, all the software's open source but I don't feel totally in control because it has tens of millions of lines of C, C++ and I don't have the ability to comprehend what's going on or really change it. Can I press a button to see the source of the window I'm currently using or put a breakpoint in the kernel? SmallTalk was supposed to be software for Alan Kay's Dynabook, putting you in full control of the machine, giving you full access to the dynamic state of every application. It's all instantly accessible with a mouse click! Now, there are limitations to using a single language for everything, so his next project STEPS offered a bunch of DSLs e.g. a DSL for the GUI Frank using functional reactive programming giving source code at 20% of the size, with a higher abstraction, shorter and easier to understand. The whole project sought to give a user's whole system in 20k LoC so a user could understand everything on the system. Everything on the system! That sounds like an improvement over this linux system. The software and hardware I'm using today's probably 100 or 1000 times more complicated than it needs to be to do the job I want to do. Were it written with a collection of tight, focused, easy to understand DSLs without code duplication, I think this really is possible. The original self-hosted C compiler was ~3300 lines of C. Now CLANG is how many millions of lines? Is anyone modifying it as they want? Good luck with that! What would the DSLs at different levels of abstraction look like? The number of projects in my mind are far greater than the number that I've written code for, so I can't point you towards a git repository with perfectly factored code. But in terms of DSLs I've actually implemented, I've made 4-5 document description languages. Today, everyone uses markdown which wasn't around then. They tend to be Turing complete and I keep thinking of more. I can point people to STEPS, as the actual existing thing close to what I'm thinking of. STEPS had a universal document editor (though you can't find the source code anywhere) to create text, HyperText, even images. You can edit any kind of document type which could be described or make your own. Curv is a language for describing 2D and 3D geometric shapes, animated graphics etc. Were I building a personal computer operating system from scratch, I'd include something like Curv calling it a document description language to add graphics to any other document with a little bit of Curv code! A universal document description language would have various DSLs for various types of content. You can't just shove Curv code (especially with the toolchain I have) in a markdown document then see animated graphics... But things would work that way in my imagination. You also really like image-based or interactive programming environments. I think this was more of a Macintosh than SmallTalk thing, for me. When the Macintosh came out, I immediately started writing programs with it. The userspace and operating system seemed to point in a particular direction of document-oriented interfaces where your primary interface to the system was editing and creating documents. I just internalized this. Apple tried to evolve it into a fully document oriented system. They had a prototype document-oriented system supposed to be the successor of MacOS. This led to e.g. OpenDoc : Instead of a file system organizing information on your system, everything would be a document. Instead of the UNIX idea of files as plain text, everything would be a typed document where you could nest document types inside of other document types. It's just amazing that Apple and IBM were trying to make this vision real with vast resources, but then Steve Jobs joined the company and cancelled that whole timeline. They wrote millions of lines of code and no one knows it even happened. Instead we got MaxOS X based on Linux, so now I'm on Linux with a file system and use vi to edit text files. The STEPS project, from what I can figure out, seemed to go along these lines. But I don't know much about Frank... There are just descriptions... It bugs me that live programming environments like Smalltalk, Common Lisp and Lisp Machines have only been done with OOP languages, where everything is a network of mutable objects pointing to one another. Imagine them with simpler semantics based on immutable values like APL, K or Haskell. How do you envision using a document-oriented system? The Curv GUI is a document editor. A document can be viewed or edited. When you use the editor UI, you are editing source code of an expression. When you use the viewer UI, you are viewing a value, aka the result of evaluating the expression. ... Documents are fully programmable. - Doug in Curv's design notes , 2020 To me, open source should mean you can immediately click and see the source code of anything on your screen (and modify it). So you should be able to edit text. But also rich text with fonts and embedded images etc. But rich text also has source code. Today, we use markdown. The GPL basically says source code is the preferred representation for editing and developing a program. If I have some markdown and write ** to bold a word, I can turn it into HTML with pandoc to view it in my web browser. But the source code is the markdown, while my browser shows the html. Looking at a rotating cube built with Curv, Curv is the rotating cube document's source code. I should be able to embed that source code, I should drag and drop the cube in the GUI and then see the markdown file with the embedded Curv. Maybe I want to compose some music and then see the music's source code too. Whatever it is I'm editing, whatever the preferred representation for editing something, I should be able to edit/modify that in the operating system. Source code should be more than just ASCII text. If editing a photograph, the array of colored pixels is my source code! A programable document-oriented system is where everything is a document, whose source code you can always see and edit. That document's source-code can be graphical or anything, as long as you can edit it! This is sadly different from how we envision an operating system today. What was it like being a teenager in the 70s? My dad had thousands of classic sci-fi and fantasy novels! Lord of the Rings really amazed me as a 12 year old. The golden age sci-fi also touched me. The preocupations of sci-fi authors were different from today. Via sci-fi, I got into the idea of linguistic relativity and the Sapir-Whorf Hypothesis that the language you speak alters the way you perceive reality . After reading a few novels on this, I read the source material and then learned Loglan (which Lojban later split from) buying paper books from the Loglan institute and subscribing to the newsletter. Other kids at school were interested and we had discussions! Another group of kids, in a science club outside of high school, had some programmers. At one meeting they showed me the Game of Life in APL, in like 15 characters! I'd probably read about it in Martin Gardner's column, but I didn't know about programming. It blew my mind. I started with BASIC, then APL followed. I wrote thousands of lines of APL as a teenager. In 1981 I learned C and Unix, and my career became systems programming in C and C++, so my brain got reprogrammed away from APL. APL was such a simple, logical language, so easy to pick up! Yet today people program in C++, Rust and other languages thousands of times more complicated, yet APL is seen as this mystery language for wizards! For me as a teenager, it was the complete opposite. Later, I found Aaron Hsu's Co-dfns compiler fascinating, after doing a few compilers and doing GPU programming. I'd previously had very fixed ideas about what a compiler is, how it works and what sorts of programs are possible on a GPU. He has an APL compiler generating GPU code and running on a GPU, which sounded impossible, but he did it! So I looked into it more. Aaron Hsu believes APL is the simplest approach we can have. His compiler encodes trees as arrays (Apter trees), and every pass transforms the trees in that form. It's not obvious to me how the code works. Marshall Lochbaum wrote about using this style for BQN's compiler and my understanding is that it was more trouble than it's worth. The cognitive load seems much higher than with a language more suited to the domain. So, just based on Marshall's experience, I don't think APL is the best DSL for a compiler. Alan Kay's STEPS project prefers different DSLs for different parts of your system. STEPS has a DSL for creating new DSLs, describing a grammar with BNF-type notation. I'd rather encode my grammar in BNF than APL, a higher level of abstraction with primitives more suited to that domain. K is array + scheme! K was an inspiration for Curv. I reverse engineered some of it. Curv's datamodel was inspired by K and OpenSCAD . You have a single dimensional array of values, then just nest those for more dimensions. In OpenSCAD you use these to describe transformation matrices, polygons, polyhedra and so on. And it's the same data structure which K uses. When I implemented Curv, I reversed some K primitives messing around in a K interpreter. It e.g. wasn't obvious to me how the amend operator would work Unfortunately, kOS is not accessible, like STEPS... You can download Smalltalk implementations and run them, but you can't download the STEPS source code. IDK what happened to it, maybe they just lost funding and all left? There are large parts of human culture not on the internet and which won't be. There are many things I know that happened, which lack any trace on the net. For example, I was a member of the Toronto Amateur Computer Users Society (TACUS) in the 1970s through whose club account I got access to APL at the university of Toronto. The club had many members and heavily impacted my life, yet there's no record of it on the internet. Just one of many things. There are many things I don't know I don't know , but I wish I knew. There must be so many projects relevant to my interest which I'll never find out about. If you know \"Seeing like a State\", I really liked a quote from Lobsters: it becomes difficult to see computing as anything but a sprawling legibility project. - edsu We seem to lose the non-actionable, non-legible past, because fidelity serves nothing. How much of an engineering lens have you used on projects etc.? When I was a child, still trying to figure out my opinions on anything, my dad bought me a bunch of science books. In forms legibile to a 7 year old, I learned about the scientific method, empirical validation, that we just have theories/models of reality which aren't 100% accurate (the map is not the territory. It's the only tool we have, but you'll eventually find places it breaks). But you can use different, inconsistent models for different situations! When I was young, I discovered we have 2 models of physics: relativity and quantum mechanics. Both have been experimentally verified to great levels of precision, yet the models conflict! In other fields, we have much shittier models! The rest of our lives are contaminated by politics, ideology, propaganda etc. and we just have to deal with it. We can make them more precise, investigate reality, determine where the BS I read on the internet falls apart, but it gets messy. I can use engineering language like \"compromise\" to describe models optimized for some circumstances which however work poorly elsewhere. Do \"all abstractions are leaky\" and \"map is not the territory\" describe the same thing? They're different things to me. I believe \"all abstractions are leaky\" is inaccurate in general, but useful for describing certain problems. It can give you permission to give up making better abstractions. But one of my hobbies is programming language design and I want to make better abstractions. We have the concept of a bit being 0 or 1. Our entire abstraction is built on bits. Are they a leaky abstraction. When I set a bit to 0 or 1, is that something I can rely on or does it leak? Is it maybe .75? Should I guard my code against bits not being bits? Nobody does that! It's not practical/possible to worry! Of course, it is a leaky abstraction because of the way CPUs are built with attacks like rowhammer? which destroy the abstraction of memory on a CPU, which work because of an engineering compromise to make CPUs run as fast as possible. The CPUs I used as a kid were not leaky in that way, they were more reliable than they are today; we've accepted some unreliability in exchange for speed. –0 is a hack. It is neither an integer nor a real number. [...] It deserves to be removed from the language. [...] max[0,–0] is 0 but max[–0,0] is –0. The max function should be commutative. Doug in Curv's design notes , 2026 If you just assume it's true and stop thinking about what's actually happening in any given circumstance, it can lead you astray. Sandy Maguire's \"Algebra-Driven Design\" starts with an argument against \"all abstractions are leaky\", offering algebra-driven design as an antidote. The purpose of abstraction is not to be vague, but to create a new semantic level in which one can be absolutely precise. — Edsger Dijkstra. If leaky, your abstraction won't let you reason in this manner. This book presents a method to create bullet proof abstractions to allow you to be precise about the reasoning behavior of your program. The author is a Haskell programmer First, an (abstract) algebra is a set of things and operations on those things (mapping elements of a set onto other elements in the set) and a set of axioms which the operations must satisfy. Boolean algebra's a simple example with a set of 2 elements: true and false with operations like and mapping 2 booleans onto a single boolean. The real numbers form an algebra with axioms like the associative property. Given an algebra, we can make a new algebra describing the domain specific objects the program should be working with. Instead of doing everything informally by the seat of your pants, you think about your domains in a formal and rigorous manner, to precisely identify the objects in your domain, the operations on those objects and the axioms those operations should satisfy. In the process of working this algebra out, you will find bugs and holes! So you fix them and perhaps find an axiom you hadn't thought of (but which your code doesn't address in certain edge cases). Sometimes you end up creating a big mess, so you search for simplifications/ways to make things more mathematically elegant. This is making bullet proof abstractions instead of just giving up and justifying it with \"all abstractions are leaky\". Using a bullet proof abstraction of rigorously defined axioms and operations, you can precisely reason about what your program should do. After our call, Doug put the same Dijkstra quote in Curv's design philosophy and compared good algebraic laws to a living building: \"I'm trying to engineer delight.\" What would a \"calculus\" be then? I'm not a mathematician, but Lambda Calculus is a famous example. In Lambda Calculus you have \"terms\" or \"expressions\" with rewrite rules transforming terms. You can use a calculus to encode an algebra. You can think of a calculus as a set of terms, plus rules for rewriting them. If you have an algebra (and it's completely abstract), you can encode it with a calculus. The terms are something concrete you can write down and you can apply the rewrite rules. It's a way of dealing with the algebra. You can take the boolean algebra and encode that in the lambda calculus, not a practical thing but I believe this is the difference. Integral or differential calculus are systems applying term rewrites in a similar manner. Algebraic manipulations are governed by the axioms of the algebra you're working on. To work with the algebra, you're writing down terms because the concrete notation empowers you. What are you doing with programming language design today? Github started looking increasingly toxic, so about 3 years ago I moved Curv to codeberg, which is a more peaceful place without notifications and people bothering me. But people still wanted to make pull requests etc. but I had some personal issues for a while and devolved it to Tim Ayres/3dlicious , but he had many questions about the history and got me interested in interesting technical stuff. Though I'm no longer the maintainer, I'm more involved than I was before thinking about problems I wanted to solve but had never gotten around to before! Now I'm actually doing the damn work. I made Curv around 2016. I was doing 3D printing in a makerspace, where the inventor of OpenSCAD , Marius Kintel, went and gave workshops, so I started using it. I liked its simple, pure functional style, but wanted to make weird, curvy, organic shapes like Nervous System's which OpenSCAD wasn't suited for. So I began thinking of what a 3D modeling tool should look like. First I proposed a redesign of OpenSCAD itself. Marius was supportive of OpenSCAD2, but the community was divided. When it faltered, I started Curv as a clean-slate redesign of the ideas I liked from OpenSCAD. Eventually, I discovered ShaderToy, which blew my mind. 20 lines of code would map x and y coordinates to a color and show me a complex geometric object! It took me 6 months to understand how those 20 lines actually worked: You can encode a 3D object as a signed distance field . You then use sphere tracing to map the distance field onto pixel values. That is, a function gives every point in space's distance to the shape's surface (positive outside, negative distance inside). This just lends itself to encoding the types of things I want to make. Okay, but how do you 3D print that? That's what Curv does! In ShaderToy, you're writing GLSL code with no obvious way to 3D print it. So I made a high level abstraction of shapes. The same shape compiles to GLSL to show it on screen, or exports to a mesh file to 3D print it. In ShaderToy, you're writing GLS code with no obvious way to take a GLS shader and 3D print it. So I made a high level abstraction of shapes mapping onto GLSL which can be 3D printed. So I had to learn how to do that. I had no idea how... I learned a whole bunch of math, trigonometry to write a rotation operator, calculus and linear algebra and GPU programming and write a compiler. It seemed impossible, but I learned how to do it! It also gave me an excuse to invent a new programming language, which is always nice! The goal of doing everything Curv should do offered me a lot of constraints too. Constraints are nice and give you the ability to focus on what's important. The result of using Curv is making eye candy, then 3D printing your eye candy. It's fun! It gave me everything I look for in a project. Once it was \"done\", I got trapped in the horror of maintaining 40k lines of C++, so it stopped feeling fun. I solved that by giving it away to someone else who is now trying to do things it wasn't designed for! The new maintainer has played with Curv, knows where the bodies are buried and wants to fix them. So we've been talking about this for 6 months now! We found some projects on the web representing shapes with signed distance fields but which let you union a thousand shapes together at 60fps, but the code is totally different! Even the code for translating Curv to GLSL is no longer adequate for this new paradigm. So I'm working on generalizing Curv to do previously impossible things. Well, to expand its capabilities, I need a brand-new type system. Curv is a dynamically typed language, because K, OpenSCAD and Scheme are dynamically typed. But I have to translate it into a statically typed shader language. How? Partial evaluation. But I had no idea what I was doing 10 years ago, but now I need to reform the system. I've read a lot about partial evaluation and now I'm describing Curv programs with \"terms\" and instead of an interpreter, a term rewrite engine handles partial evaluation and type inference, resulting in things almost isomorphic to GLSL. I don't fully understand what I'm doing, but I'm getting close! I'm inventing a new type system, a term rewrite engine working in a unique way (partly an interpreter and an evaluator), online or offline evaluation in the places they best fit... It's interesting, because if others had done this, I could just use their software, but since I believe it's unique I get to make it! I can't find anything exactly modeling what I'm trying to do. Tim's done many interesting things which maybe needed to be done, but which I didn't know how to do. He's now using a perceptually uniform color space. Curv has blending operatrs where you take 2 geometric shapes and blend them into a new shape! I had a bunch of old blending operators invented in the 20th century, but Tim has written a scholarly paper on blending operations, discovered new things about their mathematics etc. E.g. I didn't know how to make blending operators associative. If a blend isn't associative, blending 3 shapes in another order gives another result. Curv's default is now an associative one from MERCURY (a demoscene group): bmin [d1, d2] = max [r, min [d1, d2]] - mag(max [r - [d1, d2], 0]) To make a new, faster viewer, we researched how to render Curv shapes faster under extreme conditions. We found 3 relevant Github projects. One's not open source, but published a research paper. Another was similar called Lipschitz Pruning. We experimented with this. Curv's union puts every shape's code into the shader, which stopped working at 76 spheres, while hand-written loops go past 5000. Lipschitz Pruning gives each region of space a smaller tree matcheing the full one there for a 629x speedup on 6023-nodes. So we're going there! Now, Curv uses OpenGL while Lipschitz Pruning uses the GPU in a completely different way, with Vulkan compute shaders. So we have to figure out how to compile Curv programs into compute shaders, which is totally different from the ShaderToy approach. So I started by making a type system describing the types of structures we would need, then some language systems to support the type system... But there are existing features in Curv which don't map onto Lipschitz Prunning in any way, which we don't want to lose. So I must make a grand synthesis of everything they each do into a new superset, which was turning into something big and complicated. So I tried to rethink my basic assumptions to turn it into something simpler, which led to the unified term rewrite engine etc. I'm hoping in a few months I'll have a new, sensible, simple, implementable design. But currently I'm juggling everything in the air and am seeing what must be part of the new design or what are evolutionary dead ends. In October 2026, Doug started publishing the design. Today, Curv shapes hide how they're made. In the new design, they'll remember, so cube 5 prints as cube 5 which Curv can take apart. The faster viewer depends on this. OpenSCAD's influence was a dead end: in Curv, cube is both a shape and the function which makes shapes. After \"brainstorming and writing experimental code\", they were separated. The term rewrite engine and new viewer come later. \"There's no schedule: 2026 is the start year of the project, not the end year.\" How did Haskell influence Curv? In 2016 when first building Curv, I learned Haskell. There was a Haskell attempt to recreate OpenSCAD using signed distance fields as I wanted to do, which inspired me. It was too limited to design what I wanted (e.g. using a fixed set of signed distance fields represented by the variance within a Haskell algebraic type and you couldn't have more without hacking Haskell's source.) I learnt Haskell to understand it and did a bit of experimental Haskell programming. Haskell totally blew my mind and gave me a new lens to program, so I'm eternally grateful to it! But digging deeper, it was not my favorite programming language. In some ways, Curv is my reaction to Haskell, borrowing e.g. the function call syntax with currying like f x . Haskell idioms work fine in Curv. Yet Curv is dynamically typed... Haskell's the reason Curv's a pure functional language without mutable objects. I am building a type system for Curv now, but it has nothing to do with conventional systems. It's just to allow a dynamically typed language to compile into a statically typed language. In conventional languages, the type system's primary purpose is to prevent you from making errors, constraining you to sound programs via a conservative approximation of soundness. Going down this route, you start with a simple type system like Pascal's. You quickly find this constraining, so you add type classes and parametric polymorphism (generics) until it's Turing complete and you end up with 2 programming languages with type- and object-level programs. In my system, the type system just needs to guide the partial evaluation engine to generate GPU executable code, which results in a more simple type system! My Platonic ideal is for Curv to be a dynamically typed language which gets out of your way, but which compiles to GPU code. I'm trying to minimize compromises and keep the type system out of the user's face as much as possible. You should only deal with the type system if concerned about the type of code hitting the GPU. If you don't care about GPU efficiency and use high level library constructs others created, you shouldn't have to deal with the type system. What programming style are you using in the \"rewrite\"? Curv's written in C++ because I was a professional C++ programmer at the time and it was in my head. Parts I didn't know how to implement either, so I had to use existing libraries (which all seemed to be in C++, because it has a long history in graphics.) When I designed Curv, I was inspired by Haskell, Scheme and K (and OpenSCAD which is K like). K is this very minimal programming language and I wanted to design the simplest programming language which will do what I want to do. One of the original ideas behind Curv was to take the JSON datatypes, add first class functions and... That'd be everything. K has a few datatypes with no way for a user to create new ones. Scheme originally had no way either. That was the original concept. I've written in many paradigms, arrays, OOP, functional programming with Haskell... For me personally, a pure array language without functions and closures is not acceptable. I want to do functional programming in my array language, array programming in my functional language. Curv does both of those things and also compiles to GPU code. Curv was also inspired by Scheme, a big influence on me. Curv's like a combination of APL, Haskell and Scheme. I like K for its minimalism, but not the syntax. I prefer JSON syntax for arrays and records, and used it as a starting point (and it's not gone much further). I have a symbol data type. Shapes are basically records containing functions. There are no classes, no dispatch, no user defined datatypes. For most parts, the decision won't matter, but I now have a few branches in the new design, one has user defined types with dynamic dispatch! The other does not. Those features balloon complexity, complicate the manual etc. But they might be necessary, I'm not sure yet. I have another project: What if I were to build a project like STEPS. A complete personal computer, operating system, even use as my daily driver within 20k LoC! What would that look like? It would have a collection of DSLs on top of a common virtual machine. Each DSL is basically syntax. The common VM provides a data model of some sort, because the DSLs have to exchange data with each other. Unlike Plan9, where you exchange data with text files. I don't like the Unix/Plan9 approach. I want everything to be typed, structured data. Going down that rabbit hole, I reach the point where I need user defined data types and some notion of dynamic dispatch. I need a data model good enough to represent anything I want to do on my daily driver. But Curv is a more limited system, with a limited set of goals. So I'm going to see where it goes. My goal for the Curv project is to make the design completely driven by the requirements. I've tried to write a complete set of requirements for Curv (pages and pages) and I can't prove to myself that they require user defined types. One of the requirements is to design the simplest system for user requirements. But for the redux of STEPS, I might want these features so I have that branch too... But being me is more than writing code. I'm not sure if I have it in me. I'm trying to benefit other people with non-program things too. My todo list tells me to think about how software and society could work with conviviality etc. How would a user empowering operating system work? I could pitch the STEPS redux in a manifesto and others could work on it (and I join them). Many others have utopian ideas. If we could actually agree... I'm a highly creative person and think of these cool, ambitious ideas, but maybe I'm a control freak as well. My vision's so strong that deviations feel like a loss, so I have a one man project. Anyone thinking the way I do also has a one man project. How do you herd us cats? Curv is a concrete program that people actually use! If Tim and I are successful making the Curv redux with a vastly increased range of possible designs, they will really benefit. But do I have the ability to push a STEPS redux far enough for others to beneficially use? I already feel at the limits of my ability unifying Lipschitz Prunning with Curv. It feels actually possible . Curv also felt impossible, but it was a smaller project with constrained goals. Making and 3D printing shapes vs. a complete personal computing system... The language itself would be another functional array language like Curv, with functional reactive programming for GUIs and god-tier metaprogramming for extending the language and defining DSLs. The GUI should be the IDE I always wanted for Curv. I'd keep immutable values, no spooky action at a distance. Comments",
+            "url": "https://alexalejandre.com/interviews/doug-moen/",
+            "source": "Lobsters",
+            "category": "cloud",
+            "tags": [
+                "aws",
+                "cpp",
+                "developpement",
+                "git",
+                "intel",
+                "linux",
+                "macos",
+                "open-source",
+                "programmation",
+                "rust"
+            ],
+            "published_at": "2026-12-31T10:02:48+00:00",
+            "collected_at": "2026-12-31T13:44:09.944300+00:00"
+        },
+        {
+            "id": "396ecd8060d0b196707f0db54f0f765cb54e7651eb79058836d417f38841b576",
+            "title": "Every notable Google app and feature that died in 2026",
+            "description": "The 2026 Google Graveyard roundup.",
+            "url": "https://www.androidauthority.com/google-app-and-feature-died-2026-3750460/",
+            "source": "Android Authority",
+            "category": "mobile",
+            "tags": [
+                "android",
+                "smartphone"
+            ],
+            "published_at": "2026-12-31T10:00:35+00:00",
+            "collected_at": "2026-12-31T13:44:15.687185+00:00"
+        },
+        {
+            "id": "3be0fbc4d3827562f73ee2e167a9a73cf971fd649d0315256c13c4bd2f422d17",
+            "title": "How Copenhagen charts a path forward for clean shipping",
+            "description": "Denmark ranks among the top five countries in the Climate Change Performance Index, which tracks nations’ efforts to mitigate warming. But international transport—including shipping—is one of the Scandinavian nation’s largest industries, and it’s a notoriously dirty sector, accounting for 57% of the country’s emissions. Waves spray up the sides of the banana-yellow electric ferry as…",
+            "url": "https://www.technologyreview.com/2026/12/31/1151823/dispatch-copenhagen-charts-path-clean-shipping/",
+            "source": "MIT Technology Review",
+            "category": "recherche_innovation",
+            "tags": [
+                "innovation",
+                "recherche",
+                "science"
+            ],
+            "published_at": "2026-12-31T10:00:00+00:00",
+            "collected_at": "2026-12-31T13:44:21.675244+00:00"
+        },
+        {
+            "id": "1f5133343d7fca69d9836ac573281a24326d00c6f130d0429f732b5a988331fc",
+            "title": "2027 inflation comes early: Gemini Flash API prices double Jan 1",
+            "description": "Comments",
+            "url": "https://news.ycombinator.com/item?id=51130664",
+            "source": "Hacker News",
+            "category": "developpement",
+            "tags": [
+                "gemini",
+                "open-source",
+                "programmation",
+                "startup"
+            ],
+            "published_at": "2026-12-31T09:58:59+00:00",
+            "collected_at": "2026-12-31T13:44:09.887395+00:00"
+        },
+        {
+            "id": "ba394071d5db7f27f95eaf12af815945168ab9a7264609e303a89b8d6630a692",
+            "title": "ARTEX attacks and how to stop them",
+            "description": "Comments",
+            "url": "https://stopartex.com/ttps",
+            "source": "Hacker News",
+            "category": "developpement",
+            "tags": [
+                "open-source",
+                "programmation",
+                "startup"
+            ],
+            "published_at": "2026-12-31T09:42:04+00:00",
+            "collected_at": "2026-12-31T13:44:09.887134+00:00"
+        },
+        {
+            "id": "e1ff8df9af7965d31e3138f291530a23fcdff21a1503f1fbaec766aa35006171",
+            "title": "Sri Lankan 'academy' trains hundreds to flood Britain with AI-generated hate",
+            "description": "Comments",
+            "url": "https://www.tamilguardian.com/content/sri-lankan-academy-continues-training-hundreds-spread-racist-ai-content-britain-despite",
+            "source": "Hacker News",
+            "category": "developpement",
+            "tags": [
+                "open-source",
+                "programmation",
+                "startup"
+            ],
+            "published_at": "2026-12-31T09:16:33+00:00",
+            "collected_at": "2026-12-31T13:44:09.887187+00:00"
+        },
+        {
+            "id": "e88d15e0d7f8ccf02e64610cec1e67dd0e4a23b34a18b899201858864c399726",
+            "title": "Airbus wings it to French cloud, but leaves plenty of baggage at AWS",
+            "description": "Planemaker lays groundwork to shift sensitive workloads off US provider by end of 2028",
+            "url": "https://www.theregister.com/paas-and-iaas/2026/12/31/airbus-wings-it-to-french-cloud-but-leaves-plenty-of-baggage-at-aws/5316442",
+            "source": "The Register",
+            "category": "cloud",
+            "tags": [
+                "aws",
+                "entreprise",
+                "informatique",
+                "technologie"
+            ],
+            "published_at": "2026-12-31T09:15:00+00:00",
+            "collected_at": "2026-12-31T13:44:08.453721+00:00"
+        },
+        {
+            "id": "561b229bfefdece7c63497b574c3b45455f7f991f9bd46a3f791c441e6941198",
+            "title": "Anthropic Also Faced Cyberattack Similar to One That Led to Google’s Gemini 4 Code Theft",
+            "description": "Artificial intelligence (AI) company Anthropic was unsuccessfully targeted by a cyber attack similar to a recent incident disclosed by Google this week. The AI behemoth detected and successfully blocked attempts to breach its systems, Reuters reported, citing a person familiar with the matter. There is no evidence that the incident had any material impact, with no source code, customer or",
+            "url": "https://thehackernews.com/2026/12/anthropic-also-faced-cyberattack.html",
+            "source": "The Hacker News",
+            "category": "cybersecurite",
+            "tags": [
+                "anthropic",
+                "cybersecurite",
+                "gemini",
+                "hacking",
+                "intel",
+                "vulnerabilites"
+            ],
+            "published_at": "2026-12-31T08:51:31+00:00",
+            "collected_at": "2026-12-31T13:44:05.485696+00:00"
+        },
+        {
+            "id": "d6da1f75ced862066da878518053457c681dc6de384f8d984036be430637b678",
+            "title": "Claude Sift Beacon Evidence",
+            "description": "Comments",
+            "url": "https://github.com/DavidBellamy/claude-sift-beacon-evidence",
+            "source": "Hacker News",
+            "category": "developpement",
+            "tags": [
+                "anthropic",
+                "open-source",
+                "programmation",
+                "startup"
+            ],
+            "published_at": "2026-12-31T08:50:46+00:00",
+            "collected_at": "2026-12-31T13:44:09.887015+00:00"
+        },
+        {
+            "id": "31ef4a9a04c132ab2b2711db07b8d3d85d16c9401f36cb407713a41b5f1f09bb",
+            "title": "CISA Flags 8 Actively Exploited Flaws in Trellix HX, VMware vCenter, and PaperCut",
+            "description": "The U.S. Cybersecurity and Infrastructure Security Agency (CISA) on Wednesday added eight security flaws impacting Trellix HX Console, Broadcom VMware vCenter, and PaperCut NG and MF to its Known Exploited Vulnerabilities (KEV) catalog, citing evidence of active exploitation. The Trellix HX Console flaws added to the KEV catalog are listed below - CVE-2026-107101 (CVSS score: 9.2) - An",
+            "url": "https://thehackernews.com/2026/12/cisa-flags-8-actively-exploited-flaws.html",
+            "source": "The Hacker News",
+            "category": "cybersecurite",
+            "tags": [
+                "aws",
+                "cve",
+                "cybersecurite",
+                "hacking",
+                "vulnerabilites"
+            ],
+            "published_at": "2026-12-31T08:48:35+00:00",
+            "collected_at": "2026-12-31T13:44:05.485744+00:00"
+        },
+        {
+            "id": "1bbd46d3c8145f3f81534187ed603c9f525b7880a65f9d008478b2162a0ab02a",
+            "title": "Google Rolls Out Post-Quantum TLS Protection for Supported Android 12 and Newer Devices",
+            "description": "Google has announced that it's upgrading Android's network stack to be quantum-resistant to combat the threat posed by the advent of a future quantum computer. To that end, the tech giant said it's rolling out hybrid post-quantum key exchange X25519MLKEM768, which pairs classical X25519 with NIST's ML-KEM-768, as the preferred TLS 1.3 key exchange mechanism on supported Android 12 and higher",
+            "url": "https://thehackernews.com/2026/12/google-rolls-out-post-quantum-tls.html",
+            "source": "The Hacker News",
+            "category": "cybersecurite",
+            "tags": [
+                "android",
+                "cybersecurite",
+                "hacking",
+                "vulnerabilites"
+            ],
+            "published_at": "2026-12-31T08:34:19+00:00",
+            "collected_at": "2026-12-31T13:44:05.485806+00:00"
+        },
+        {
+            "id": "403d8f7a98d823f09d478b9bfa221de0ac48b1e3d627f21d24ac3869eeada6dd",
+            "title": "US Government Names Crypto Algorithms at Risk From AI Discoveries",
+            "description": "Agencies say DSA, old Diffie-Hellman groups and pairing-based cryptography need immediate attention, with P-256 and Ed25519 next. The post US Government Names Crypto Algorithms at Risk From AI Discoveries appeared first on SecurityWeek .",
+            "url": "https://www.securityweek.com/us-government-names-crypto-algorithms-at-risk-from-ai-discoveries/",
+            "source": "SecurityWeek",
+            "category": "intelligence_artificielle",
+            "tags": [
+                "cybersecurite",
+                "llm",
+                "security",
+                "vulnerabilites"
+            ],
+            "published_at": "2026-12-31T08:33:19+00:00",
+            "collected_at": "2026-12-31T13:44:06.222737+00:00"
+        },
+        {
+            "id": "53d6d1e0fe404d473b6fcfee82bf62dfa16ecb72cc638e959e928dfe65e87ce9",
+            "title": "Phishers created fake video conference to fool CEO into giving up his password",
+            "description": "Be wary when someone asks you to download an update over Telegram",
+            "url": "https://www.theregister.com/security/2026/12/31/phishers-created-fake-video-conference-to-fool-ceo-into-giving-up-his-password/5318643",
+            "source": "The Register",
+            "category": "technologie",
+            "tags": [
+                "entreprise",
+                "informatique",
+                "technologie"
+            ],
+            "published_at": "2026-12-31T08:30:00+00:00",
+            "collected_at": "2026-12-31T13:44:08.453753+00:00"
+        },
+        {
+            "id": "16068588fa302a3db17c830937756a6ef48cbaa6c8084aa257086988be4ddb0f",
+            "title": "New Vim flaw allows Linux, macOS command execution when opening files",
+            "description": "A vulnerability in the terminal-based Vim text editor for Linux and other Unix-like systems allows attackers to execute arbitrary operating system commands when users open specially crafted text files. [...]",
+            "url": "https://www.bleepingcomputer.com/news/security/vim-flaw-lets-a-crafted-text-file-run-commands-when-opened/",
+            "source": "BleepingComputer",
+            "category": "cybersecurite",
+            "tags": [
+                "cybersecurite",
+                "linux",
+                "macos",
+                "malware",
+                "ransomware"
+            ],
+            "published_at": "2026-12-31T08:15:23+00:00",
+            "collected_at": "2026-12-31T13:44:05.287073+00:00"
+        },
+        {
+            "id": "df776ae752ff0ccc8ca1fd21c0217eb66d28ff5640c4bbc339f4ff3893c0bd6a",
+            "title": "California outlaws free AI tools that won't tag your pictures",
+            "description": "Comments",
+            "url": "https://reclaimthenet.org/california-outlaws-ai-tools-without-image-tagging",
+            "source": "Hacker News",
+            "category": "cloud",
+            "tags": [
+                "aws",
+                "open-source",
+                "programmation",
+                "startup"
+            ],
+            "published_at": "2026-12-31T08:00:01+00:00",
+            "collected_at": "2026-12-31T13:44:09.887596+00:00"
+        },
+        {
+            "id": "26dbd1c64f7727fd1edf5bc6395047f4a77dd8847671d436e8ab35132d352ec9",
+            "title": "Show HN: Picgrep – ripgrep for images: cat{2} on sofa -dog, OCR, CLIP",
+            "description": "Comments",
+            "url": "https://github.com/sunmodza/picgrep",
+            "source": "Hacker News",
+            "category": "developpement",
+            "tags": [
+                "open-source",
+                "programmation",
+                "startup"
+            ],
+            "published_at": "2026-12-31T07:55:34+00:00",
+            "collected_at": "2026-12-31T13:44:09.887249+00:00"
+        },
+        {
+            "id": "371d4dbb0460d513725594688516710736a50cfe1d4e0ea103e7c4357d535c92",
+            "title": "Chromium, The open-source web browser Google Chrome is built from, is in F-Droid",
+            "description": "Comments",
+            "url": "https://f-droid.org/packages/org.chromium.chrome.fdroid/",
+            "source": "Hacker News",
+            "category": "web",
+            "tags": [
+                "open-source",
+                "programmation",
+                "startup"
+            ],
+            "published_at": "2026-12-31T07:49:12+00:00",
+            "collected_at": "2026-12-31T13:44:09.887109+00:00"
+        },
+        {
+            "id": "58e04d62c4a650d2f39d6d0431eb65f8fa8b1ca5907fe147e83db619acd4114c",
+            "title": "U.S. agencies, led by NSA, call for urgent post-quantum upgrade as older encryption faces faster phase-out",
+            "description": "",
+            "url": "https://www.coindesk.com/markets/2026/12/31/u-s-agencies-led-by-nsa-call-for-urgent-post-quantum-upgrade-as-older-encryption-faces-faster-phase-out",
+            "source": "CoinDesk",
+            "category": "blockchain_web3",
+            "tags": [
+                "bitcoin",
+                "blockchain",
+                "crypto"
+            ],
+            "published_at": "2026-12-31T07:29:15+00:00",
+            "collected_at": "2026-12-31T13:44:22.239796+00:00"
+        },
+        {
+            "id": "4a918e375999d5884d2a7d75a91ed21441720403de92ef068a18937c36fbb188",
+            "title": "permacomputing 101 (2025)",
+            "description": "Comments",
+            "url": "https://100r.co/site/permacomputing_101.html",
+            "source": "Lobsters",
+            "category": "developpement",
+            "tags": [
+                "developpement",
+                "open-source",
+                "programmation"
+            ],
+            "published_at": "2026-12-31T07:19:40+00:00",
+            "collected_at": "2026-12-31T13:44:09.944377+00:00"
+        },
+        {
+            "id": "8cdd989aa59a9ee92e6a78bcf6f03ba9f05182a5d8914b93e3e0750f98838edc",
+            "title": "Meme Coins in 2026: Millions of New Tokens, Billions in Losses and No Breakout Stars",
+            "description": "Meme coins lost nearly half their market value in 2026 despite millions of token launches, weakening retail demand and new speculative trends.",
+            "url": "https://news.bitcoin.com/altcoins/meme-coins-2026-millions-new-tokens-billions-losses-no-breakout-stars/",
+            "source": "Bitcoin.com News",
+            "category": "blockchain_web3",
+            "tags": [
+                "bitcoin",
+                "blockchain",
+                "crypto"
+            ],
+            "published_at": "2026-12-31T07:00:00+00:00",
+            "collected_at": "2026-12-31T13:44:22.440051+00:00"
+        },
+        {
+            "id": "ec979d25bf1273e5a57fe69bc7115129622414a4e75b40541dd3da956c701635",
+            "title": "WhatsApp's metadata collection undermines end-to-end encryption",
+            "description": "Comments",
+            "url": "https://symbolic.software/blog/2026-12-30-whatsapp/",
+            "source": "Hacker News",
+            "category": "developpement",
+            "tags": [
+                "open-source",
+                "programmation",
+                "startup"
+            ],
+            "published_at": "2026-12-31T06:05:35+00:00",
+            "collected_at": "2026-12-31T13:44:09.887346+00:00"
+        },
+        {
+            "id": "e70181258f7f18d4b15557ee45b889a3a27146a9c5992ce5adba32bfd3a28ca8",
+            "title": "NSA and CISA Urge to Shift From Vulnerable Elliptic Curves",
+            "description": "U.S. agencies urge faster migration off DSA, P-256, and Ed25519 after AI cryptography warnings.",
+            "url": "https://news.bitcoin.com/security/nsa-and-cisa-urge-to-shift-from-vulnerable-elliptic-curves/",
+            "source": "Bitcoin.com News",
+            "category": "blockchain_web3",
+            "tags": [
+                "bitcoin",
+                "blockchain",
+                "crypto"
+            ],
+            "published_at": "2026-12-31T05:00:00+00:00",
+            "collected_at": "2026-12-31T13:44:22.440084+00:00"
+        },
+        {
+            "id": "f1e53edfb6347b387fd5c4f05c0f8745154d36bd46bb2ab9e581f8413cbdd238",
+            "title": "Bitcoin jumps above $51,000, and ZEC and DASH steal the show",
+            "description": "",
+            "url": "https://www.coindesk.com/markets/2026/12/31/bitcoin-jumps-above-usd51-000-and-zec-and-dash-steal-the-show",
+            "source": "CoinDesk",
+            "category": "blockchain_web3",
+            "tags": [
+                "bitcoin",
+                "blockchain",
+                "crypto"
+            ],
+            "published_at": "2026-12-31T04:39:51+00:00",
+            "collected_at": "2026-12-31T13:44:22.239825+00:00"
+        },
         {
             "id": "0a2c5b295af542e69aa4fe85b45277691e65d0146077b0a8047cd8545ead99f0",
             "title": "A cached false is still a cache hit: use Map.has for presence",
@@ -1611,6 +2649,21 @@
             ],
             "published_at": "2026-12-30T15:26:56+00:00",
             "collected_at": "2026-12-30T23:09:08.522474+00:00"
+        },
+        {
+            "id": "9caa1c1caa2202e73ee23e379fa64e1942868dbe82d734d0f41a4e7870b03e10",
+            "title": "SpaceX unveils plans to sling satellites at the Moon",
+            "description": "Not content with filling Earth orbit with Starlinks, Musk's rocketeers want to have a go at the Moon",
+            "url": "https://www.theregister.com/science/2026/12/30/spacex-unveils-plans-to-sling-satellites-at-the-moon/5318627",
+            "source": "The Register",
+            "category": "technologie",
+            "tags": [
+                "entreprise",
+                "informatique",
+                "technologie"
+            ],
+            "published_at": "2026-12-30T15:26:56+00:00",
+            "collected_at": "2026-12-31T13:44:08.453824+00:00"
         },
         {
             "id": "57c79ee1ef3be58aa47d96360edb7b0a34bb79735484f395f5e21d2c1b828242",
@@ -4105,6 +5158,21 @@
             "collected_at": "2026-12-29T22:58:27.591339+00:00"
         },
         {
+            "id": "cebd9200e2d5aa03d93d57ee592e4e8201d5c6fbbef7747299a12fbfa90c054a",
+            "title": "Transforming Fanfiction: Enriched Metadata for Fanfiction about Greek Myth [pdf]",
+            "description": "Comments",
+            "url": "https://openhumanitiesdata.metajnl.com/articles/690/files/6b32469b244bb.pdf",
+            "source": "Hacker News",
+            "category": "developpement",
+            "tags": [
+                "open-source",
+                "programmation",
+                "startup"
+            ],
+            "published_at": "2026-12-29T21:38:24+00:00",
+            "collected_at": "2026-12-31T13:44:09.887574+00:00"
+        },
+        {
             "id": "7ab920b4c68309131bcfc8c4bda6d35f75029df584510f6d34e511b4b2e1706c",
             "title": "String operations are evil, pick a better data structure instead",
             "description": "Comments",
@@ -4241,6 +5309,21 @@
             ],
             "published_at": "2026-12-29T20:36:45+00:00",
             "collected_at": "2026-12-29T22:58:16.808836+00:00"
+        },
+        {
+            "id": "72604667cba804860a777f9a2f3068f6d85cafecd1501b5fc92a971e87f948ef",
+            "title": "Dark Magic with Matrix",
+            "description": "Comments",
+            "url": "https://www.nijho.lt/post/dark-magic-with-matrix/",
+            "source": "Hacker News",
+            "category": "developpement",
+            "tags": [
+                "open-source",
+                "programmation",
+                "startup"
+            ],
+            "published_at": "2026-12-29T20:35:44+00:00",
+            "collected_at": "2026-12-31T13:44:09.887320+00:00"
         },
         {
             "id": "e910c4689f3bc76f60188ca2580b4863faa5c8f4ccb8d548d1a6308870366a4e",
@@ -6107,6 +7190,21 @@
             ],
             "published_at": "2026-12-29T11:30:00+00:00",
             "collected_at": "2026-12-29T14:19:56.945516+00:00"
+        },
+        {
+            "id": "9e5948eaf6bae8a2492a9214d2fc4f51f5c9a4f99007dbd107f8232ff0aeb163",
+            "title": "Show HN: Night Photography Planner",
+            "description": "Comments",
+            "url": "https://starposure.com/",
+            "source": "Hacker News",
+            "category": "developpement",
+            "tags": [
+                "open-source",
+                "programmation",
+                "startup"
+            ],
+            "published_at": "2026-12-29T11:21:28+00:00",
+            "collected_at": "2026-12-31T13:44:09.887547+00:00"
         },
         {
             "id": "f48955f9525dc8eba19cd612c5424a491335acaa8780adb8039427a157fca136",
@@ -666151,6 +667249,52 @@
             ],
             "published_at": null,
             "collected_at": "2026-12-30T23:09:07.882289+00:00"
+        },
+        {
+            "id": "168ba8164a337da7440f971d7e8493a9778ee28aabf12f8fdc2051781234a603",
+            "title": "2026: a year in art on The Verge",
+            "description": "2026 has been the year of the great data center backlash, the 50th anniversary of Apple, pervert glasses, Mayor Mamdani, and seemingly new AI shake-ups and nonsense every day. We collaborated across The Verge to create a 3D-printed Gadsden snake for a story about 3D-printed guns, and we ate and enjoyed a delicious Trump phone […]",
+            "url": "https://www.theverge.com/tech/1063368/art-2026-best",
+            "source": "The Verge",
+            "category": "technologie",
+            "tags": [
+                "amd",
+                "gadgets",
+                "internet",
+                "technologie"
+            ],
+            "published_at": null,
+            "collected_at": "2026-12-31T13:44:07.932949+00:00"
+        },
+        {
+            "id": "f1ae40b8f953705dd003e95f19dd7923a3d6189b43100148be6ebc69bfb1417e",
+            "title": "2026’s biggest power play",
+            "description": "At the start of the year, Meta's new AI data center in rural Louisiana was expected to consume triple the amount of electricity annually that the City of New Orleans uses. Local utility Entergy intended to build three new gas plants to meet the energy demands of the $27 billion project. These plans were more […]",
+            "url": "https://www.theverge.com/report/1057753/ai-tech-data-center-influence-energy-electricity-grids",
+            "source": "The Verge",
+            "category": "technologie",
+            "tags": [
+                "gadgets",
+                "internet",
+                "technologie"
+            ],
+            "published_at": null,
+            "collected_at": "2026-12-31T13:44:07.933013+00:00"
+        },
+        {
+            "id": "3f1565351946c671a1275ac916cca8330cf4dc1c468d388adba259ef07e00ea4",
+            "title": "Mercedes-AMG GT 55 sounds like a V8, shifts like a supercar, and burns zero gas",
+            "description": "At Formula 1's Circuit of the Americas track in Austin, Texas, the 2027 Mercedes-AMG GT 55 4-Door Coupe throbs with the unmistakable menace of AMG's famous 4.0-liter V8. Dialed into its rear-wheel-drive Drift Mode, the Mercedes launches from a start line, laying down stripes of spent rubber like it's auditioning for a role in Grand […]",
+            "url": "https://www.theverge.com/transportation/1062000/mercedes-amg-gt-55-sounds-like-a-v8-shifts-like-a-supercar-and-burns-zero-gas",
+            "source": "The Verge",
+            "category": "technologie",
+            "tags": [
+                "gadgets",
+                "internet",
+                "technologie"
+            ],
+            "published_at": null,
+            "collected_at": "2026-12-31T13:44:07.933079+00:00"
         }
     ]
 }
