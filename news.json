@@ -1,7 +1,396 @@
 {
-    "updated_at": "2026-12-31T23:00:32.434634+00:00",
-    "count": 43049,
+    "updated_at": "2027-01-01T04:50:43.871030+00:00",
+    "count": 43090,
     "articles": [
+        {
+            "id": "be707cfbd15ab5caca4ba52c09d10719f6ad67c40aa58174f6a2e1e6ee422deb",
+            "title": "How FoodFactsMaker computes soy sauce nutrition facts across four label formats",
+            "description": "I'm the developer of FoodFactsMaker. A recipe is just a list of ingredients and grams, but turning it into a soy sauce nutrition facts panel is where the interesting problems live: soy sauce is mostly water and salt, it is used in tiny amounts, and each market rounds and formats the same numbers differently. Here is how that pipeline actually works. The data problem: soy sauce is not one ingredient Soy sauce is a bad first ingredient for a nutrition calculator because the name hides a wide range. Light soy sauce, dark soy sauce, tamari and mushroom soy differ in sodium by a large margin, and sodium is the number people look at. If a recipe says \"soy sauce, 15 g\", the calculator has to pick a reference row from a nutrient table. My approach is a small, local nutrient table keyed by canonical ingredient names, with aliases and a default. Each row stores per-100 g values for energy, protein, fat, saturated fat, carbohydrate, sugars, fibre, sodium and the micronutrients the four label formats need. Soy sauce has a default row for a generic brewed soy sauce, plus separate rows for light, dark and tamari where the sodium and sugar values diverge. The recipe parser maps the user's text to a canonical name, then multiplies by grams over 100. The trade-off is honesty versus convenience. A generic row will not match a specific bottle. I keep the reference values visible and editable rather than pretending the lookup is authoritative. If the user knows their brand's sodium per 100 ml, they can override it. That single design decision removed a lot of quiet wrongness. The calculation core Everything downstream depends on one reduction step: convert the ingredient list into a total nutrient vector for the whole recipe, then divide by the final yield. The yield matters because a recipe that reduces on the stove loses water, not sodium, so the per-100 g sodium rises. I ask for cooked weight rather than trying to model evaporation. // per-100g reference row for a canonical ingredient const row = NUTRIENTS [ canonicalName ] ; // values per 100 g function accumulate ( ingredients ) { const total = emptyVector ( ) ; let grams = 0 ; for ( const ing of ingredients ) { const r = NUTRIENTS [ ing . canonical ] ; const f = ing . grams / 100 ; for ( const key of NUTRIENT_KEYS ) { total [ key ] += r [ key ] * f ; } grams += ing . grams ; } return { total , grams } ; } function per100g ( { total , grams } , cookedGrams ) { const basis = cookedGrams || grams ; const out = { } ; for ( const key of NUTRIENT_KEYS ) { out [ key ] = ( total [ key ] / basis ) * 100 ; } return out ; } Two details bite here. First, sodium is usually stored in mg while the other macros are in g; mixing them in one vector is fine as long as the unit is attached to the key, not to the loop. Second, energy is not computed from the macros on the fly. I store a reference energy value per ingredient because fibre and sugar alcohols make the Atwater factors approximate, and different markets use different factors anyway. For soy sauce specifically, the per-100 g values are dominated by sodium and water, so the per-serving numbers in a recipe that uses 15 g of soy sauce are small. That is exactly where rounding rules matter more than the underlying arithmetic. Four label formats, one vector Once I have per-100 g values, each market's renderer takes the same vector and applies its own serving basis, rounding and layout. The US FDA Nutrition Facts panel rounds sodium to the nearest 5 mg below 140 mg and to the nearest 10 mg above, and it has its own rules for declaring \"0 g\" of fat or \"less than 1 g\" of sugar. Canada's table has a different set of rounding increments and a mandatory % daily value column. The EU/UK format is per 100 g and per portion with a different reference intake set. China's GB 28050 uses its own nutrient reference values and rounding. The renderer is a pure function of the nutrient vector plus a market code, so the same recipe can produce four panels without recomputation: const per100 = per100g ( totals , recipe . cookedGrams ) ; const serving = scale ( per100 , recipe . servingGrams / 100 ) ; const panels = { us : renderUS ( serving , recipe . servingsPerContainer ) , ca : renderCA ( serving , recipe . servingsPerContainer ) , eu : renderEU ( per100 , serving ) , cn : renderCN ( per100 , serving ) , } ; Keeping rounding inside each renderer rather than in the shared core was a deliberate choice. Early on I rounded once in the core and then formatted, and the Canadian and Chinese panels came out wrong because their increments differ. Rounding is a presentation rule, not a property of the food. Ingredient list and allergens The ingredient list is generated from the same canonical names, ordered by weight descending, with a declaration threshold for compound ingredients. Allergens are a separate lookup: each canonical ingredient carries a set of allergen tags, and the statement is the union of those tags across the recipe. Soy sauce is the obvious case, since it usually carries soy and often wheat. I keep the allergen tags independent of the nutrient row so a user can correct one without touching the other. The limitation is that allergen tagging is only as good as the reference data. A user who types a brand name the parser does not recognise gets a fallback row and no allergen tags, which is worse than a wrong number because it looks complete. I show unmatched ingredients explicitly instead of silently defaulting them. Stack and why it runs in the browser The whole thing is client-side: a parser, the nutrient table, the four renderers and a print stylesheet. There is no server round trip for the free on-screen preview, which is why the labels are free to view without sign-up. Export is the paid step: 10 credits per recipe, with card and Alipay, and the pricing tiers are one recipe, a starter pack, a bakery pack and monthly maker and business plans. The freemium split is deliberate: the calculation is the product, the print-ready file is the convenience. The nutrient table ships as a JSON module. For a soy sauce nutrition facts page like soy sauce nutrition facts , the same table and renderers run against a single-ingredient recipe, so the page and the app cannot drift apart. Mistakes and what I would do differently Treating the parser as the hard part. It is not. The hard part is deciding what happens when the parser is unsure. I now surface unmatched ingredients and let the user pick a reference row, rather than guessing. One rounding pass. Already fixed, but it cost me a rewrite of three renderers. Round per market, at render time. Ignoring cooked weight. Early versions divided by raw ingredient weight, which understated sodium in reduced sauces. Asking for cooked weight is a small UX cost for a large accuracy gain. Sodium units. Storing sodium in grams alongside macros and converting late caused a factor-of-1000 bug that only showed up on the US panel. Units belong in the key name. Allergen data as an afterthought. It should have been part of the ingredient schema from day one, not a parallel map. What I would do differently next: build the four renderers as table-driven rule sets rather than four functions, so a rounding change is data, not code. And make the reference table versioned per market, because nutrient reference values do change and I want the label to record which version produced it. One thing I am careful about: this is a calculation aid. It does not test food and it does not certify anything. The numbers come from reference values and arithmetic, and the user is responsible for verifying them against their actual ingredients. That framing shapes the UI: editable reference rows, visible unmatched ingredients, and no language that implies the output is an approval.",
+            "url": "https://dev.to/jay_foodfactsmaker/how-foodfactsmaker-computes-soy-sauce-nutrition-facts-across-four-label-formats-1395",
+            "source": "DEV Community",
+            "category": "web",
+            "tags": [
+                "developpement",
+                "programmation",
+                "web"
+            ],
+            "published_at": "2027-01-01T04:41:23+00:00",
+            "collected_at": "2027-01-01T04:50:31.249016+00:00"
+        },
+        {
+            "id": "67d62bd9e47b467f0033fb0f17ac12a6de06a678920111a16ed702517b940099",
+            "title": "How FoodFactsMaker computes maple syrup nutrition facts (and every other label) in the browser",
+            "description": "I'm the developer of FoodFactsMaker. The product takes a recipe — ingredients with gram weights — and renders print-ready nutrition labels for the US (FDA Nutrition Facts), Canada, the EU/UK, and China GB 28050, plus an ingredient list and an allergen statement. Everything runs in the browser. This post walks through how the pipeline works under the hood, using maple syrup as the running example, because it is a good stress test: a single ingredient, a serving size that is a volume in the US and a mass elsewhere, and a nutrient profile that is almost entirely sugar and water. You can see a worked example of the whole thing in the browser at maple syrup nutrition facts , which is the same rendering path I describe below. The data model: recipes, ingredients, and nutrient rows The core object is a recipe: a list of ingredient entries, each with a name, a gram amount, and a reference to a nutrient profile. A profile is a flat map of nutrient id to amount per 100 g, with water included. I keep water explicit because it is what makes the yield math honest: if you add 300 g of water to 700 g of solids, the finished product is 1000 g, and every per-100 g value dilutes accordingly. // shape of an ingredient entry { name : \"maple syrup\" , grams : 240 , profileId : \"usda:19335\" , // per-100g nutrient map allergens : [ ] , // none of the major US allergens density : 1.37 // g/mL, needed for volume servings } Maple syrup's profile is roughly 260 kcal, ~67 g carbohydrate, ~60 g sugars, and a small amount of calcium and potassium per 100 g, with the remainder water. The exact numbers depend on which source record you pick, which is the first real design decision: I support a small curated set of ingredient profiles rather than trying to resolve arbitrary free-text ingredient names against a giant database. Curated profiles are boring but auditable — I can point at the source record for every number. The pipeline, step by step Parse the recipe. Ingredients come in as text lines ( 240 g maple syrup ) or, optionally, through the AI recipe reader, which extracts structured ingredient lines from pasted prose. The parser normalizes units to grams, using density for volume units like cups and tablespoons. For maple syrup, one cup is about 320 g at 1.37 g/mL — a value that matters a lot for the US label, where serving size is expressed in a household measure. Aggregate nutrients. Sum each nutrient across ingredients, weighted by grams, then divide by total finished weight and multiply by 100. This gives a per-100 g profile for the whole recipe. Apply yield and moisture loss. Optional per-ingredient yield factors (for example, baking loss) adjust the finished weight. Maple syrup itself has no meaningful loss, but a recipe that reduces it on the stove does, and I let the user set a finished weight override. Compute per-serving values. Each jurisdiction defines a serving differently, so this step is jurisdiction-specific. Round and format. Rounding rules differ per country and per nutrient, and they are not cosmetic — they change the displayed label. Render. The same normalized nutrient set feeds four label templates. Jurisdiction rules are the hard part The US Nutrition Facts panel wants a serving size in a household measure plus grams, and it has its own rounding table: calories to the nearest 10 (or 5 in some ranges), total fat to the nearest 0.5 g, sodium to the nearest 5 mg, and so on. Canada's table has a different set of mandatory nutrients and a different rounding scheme, and it expresses serving size in a metric household measure. The EU/UK label is per 100 g and per portion, with its own reference intake percentages. China's GB 28050 has a different mandatory nutrient list (energy, protein, fat, carbohydrate, sodium) and its own rounding and NRV percentages. For maple syrup, the interesting collision is serving size. The US label for a syrup is typically expressed as a volume — 2 tablespoons, about 40 g — while the EU label is anchored on 100 g. So the pipeline computes two views of the same per-100 g profile and hands each template the view it needs. If the user enters a recipe in grams only, I derive the household measure from density and flag it as an estimate in the UI rather than silently pretending it is exact. function perServing ( profilePer100g , servingGrams ) { const out = { } ; for ( const [ nutrient , amount ] of Object . entries ( profilePer100g ) ) { out [ nutrient ] = amount * servingGrams / 100 ; } return out ; } // US: 2 tbsp maple syrup ≈ 40 g const us = perServing ( mapleSyrupPer100g , 40 ) ; // EU: per 100 g const eu = perServing ( mapleSyrupPer100g , 100 ) ; Rounding is a feature, not a formatting detail I made a mistake early on by treating rounding as a presentation concern — a toFixed() at render time. That is wrong in a way that is easy to miss. The US rounding rules are defined per nutrient and per magnitude, and they exist so that a label does not imply more precision than the underlying data supports. Calories round to the nearest 10 above 50; fat rounds to the nearest 0.5 g below 5 g; sodium rounds to the nearest 5 mg above 5 mg. If you round at render time you get inconsistent results between the on-screen preview and the exported PDF, and you cannot unit-test the label logic independently of the DOM. So rounding lives in a pure function per jurisdiction, keyed by nutrient id, and it runs before any template sees the numbers. The templates only format strings. That also made the four labels testable against the same fixture set: one maple syrup fixture, one mixed recipe fixture, one high-sodium fixture. Stack and why it runs in the browser FoodFactsMaker is a client-side app. The nutrient math, the rounding, and the label rendering all happen in the browser; there is no server round-trip to produce a label. That was a deliberate choice. Nutrition math is deterministic and cheap, and keeping it local means the preview is instant and the user can see every label on screen for free without signing up — the preview carries a light watermark. Exporting a recipe is the paid step (10 credits per recipe), and that is where the product's business model sits: freemium, with labels visible on screen for free and export paid. Pricing tiers exist for one-off recipes, starter bundles, a bakery pack, and monthly maker and business plans, payable by card or Alipay. The optional AI recipe reading is the one part that calls out to a model. It takes pasted recipe prose and returns structured ingredient lines. I keep it optional and clearly separated from the deterministic path, because the calculation aid framing matters: FoodFactsMaker is a calculation aid, not lab testing or certification. It does not claim to be FDA approved, and it does not promise compliance with any regulation. It does the arithmetic and the formatting; the user is responsible for verifying their own product data. Trade-offs I accepted Curated profiles over open-ended lookup. A general ingredient database would cover more recipes, but matching free-text ingredient names to records is a fuzzy problem with silent failure modes — the wrong record produces a plausible-looking but wrong label. Curated profiles with explicit source references are slower to expand but far easier to trust. Density-based volume conversion. Converting cups to grams requires a density, and densities vary by product and temperature. I store a density per profile and surface it as an editable field rather than hiding it. For maple syrup the density is stable enough that this is fine; for flours it is not, and I would rather show the assumption than bury it. Four templates, one nutrient model. Sharing a single normalized nutrient set across US, Canada, EU/UK, and China keeps the math in one place, but it means the templates cannot express jurisdiction-specific quirks that have no equivalent elsewhere. So far that has not bitten me, but it is a known ceiling. What I would do differently I would build the rounding tables first, before the first template. I wrote the US panel first and back-filled the rounding rules afterward, which meant rewriting the render path once the other three jurisdictions arrived. The second thing I would change is the fixture strategy: I started with hand-checked numbers in a spreadsheet and only later moved them into tests. Moving them earlier would have caught the render-time rounding mistake sooner. The third change is about the AI reader. I initially let it feed directly into the recipe object. Now it produces a draft that the user confirms, because a model that misreads \"240 g\" as \"240 ml\" for a syrup is a 37% error in the label, and the user should see that before it becomes a printed panel. The deterministic path stays the source of truth; the model is an input convenience. Where this leaves the maple syrup case A single-ingredient recipe is the simplest possible input, and it is still where the interesting decisions live: which source record, which serving measure, which rounding table, which jurisdiction's mandatory nutrient list. The same pipeline handles a 12-ingredient cake with the same code path — only the aggregation step changes. If you want to see the output for the syrup case, the worked example is on the site, and the preview is visible without an account.",
+            "url": "https://dev.to/jay_foodfactsmaker/how-foodfactsmaker-computes-maple-syrup-nutrition-facts-and-every-other-label-in-the-browser-4lp4",
+            "source": "DEV Community",
+            "category": "web",
+            "tags": [
+                "developpement",
+                "programmation",
+                "rust",
+                "web"
+            ],
+            "published_at": "2027-01-01T04:41:12+00:00",
+            "collected_at": "2027-01-01T04:50:31.250084+00:00"
+        },
+        {
+            "id": "8281ffc82b3b211d15b855ec6effc51567f22642d834846d99a2356381c72c60",
+            "title": "How SewDraft drafts a bodice block pattern from your measurements in the browser",
+            "description": "I'm the developer of SewDraft, a browser tool that drafts sewing patterns to your own measurements — circle, A-line and gathered skirts, a bodice block, a T-shirt, pyjama pants, a tote and an apron. Drafting and preview are free and unlimited with no sign-up; downloads are paid. This post is about the bodice block specifically: the data model, the drafting pipeline, the stack, and the parts I'd rebuild. If you want to see the output before reading the internals, the bodice block pattern page drafts against your measurements in the browser. The data model: measurements first, shapes second Everything starts from a flat key-value map of body measurements in centimetres, plus a few derived values. The bodice block needs roughly a dozen inputs: bust, underbust, waist, high hip, back length, front length, shoulder width, across-back, across-chest, armhole depth, and neck circumference. A user can type them in directly or start from the built-in size table and adjust. I keep the measurement set as a plain object and treat missing values as errors rather than defaults: const measurements = { bust : 92 , waist : 74 , backLength : 40.5 , frontLength : 43 , shoulderWidth : 12.5 , acrossBack : 35 , acrossChest : 33 , neck : 37 , armholeDepth : 20.5 , highHip : 96 , } ; The important design decision is that no pattern geometry is stored. There is no template SVG with handles to drag. The block is recomputed from measurements every time they change. That keeps the code honest — if a measurement changes and the drawing doesn't move, it's a bug, not a stale saved shape. The drafting pipeline Drafting a bodice block is a sequence of dependent constructions. Each step consumes points produced by earlier steps. I model points as named objects with an id and x/y coordinates, and each construction step is a pure function from the current point set plus measurements to a new point set. // pseudo-code, simplified points = { } points . A = { x : 0 , y : 0 } // centre back neck points . B = { x : 0 , y : backLength } // centre back waist points . C = { x : 0 , y : armholeDepth } // underarm level, back // back neck width and shoulder slope from neck + shoulder measurements points . D = offsetX ( points . A , neck / 5 ) points . E = dropY ( points . D , shoulderSlope ( measurements ) ) // armhole depth line across the block points . F = { x : bustWidth / 2 , y : points . C . y } // side seam, waist suppression split front/back waistDart = ( bustWidth / 2 ) - ( waist / 2 ) - ease points . G = offsetX ( points . B , waistBackWidth ) points . H = offsetX ( points . B , waistBackWidth + waistDart / 2 ) // front panel mirrored and shifted by frontLength - backLength front = draftFrontPanel ( measurements , points ) return { back : [ . . . ] , front : [ . . . ] , darts : [ . . . ] , grainlines : [ . . . ] } The real implementation is longer, but the shape is the same: a directed graph of points. The front panel is not a mirror of the back — front length and bust shaping differ — so it's drafted separately and then translated so the side seams align. Darts are derived from the difference between the bust or chest width and the waist width, split between back and front and positioned at the bust apex and shoulder blades. One thing I learned the hard way: dart intake must be clamped. Measurements are noisy. A user who enters a bust that's much larger than the waist produces a dart wider than the panel, and the polygon self-intersects. I now clamp dart width against a fraction of the panel width and surface a warning in the preview instead of silently drawing garbage. Rendering: one geometry, four outputs The drafting step returns polylines and polygons in millimetres. That single geometry feeds everything: the on-screen preview (scaled to fit the viewport) the tiled home-print PDF (A4/Letter pages with registration marks and a tile grid) the A0 copy-shop file the projector file the SVG export All four come from the same point list, which means a fix to the draft fixes every output. The tiled PDF is the fiddly one: I slice the bounding box into page-sized rectangles, clip the geometry to each rectangle, and add overlap margins plus row/column labels so pages can be reassembled. Clipping polylines at page boundaries is where most of the edge-case bugs live — a curve that crosses a corner needs to appear on two pages with matching cut marks. I don't run a full PDF library in the main thread. The tiled export is generated on demand when the user downloads, and the geometry is serialised to a worker-friendly structure first. Preview stays instant because it never touches PDF code. The stack and why SewDraft is client-side. The drafting functions are plain TypeScript with no dependencies beyond a small geometry helper module. The preview is an SVG rendered from the point list, which makes it inspectable and cheap to update. PDF generation happens in a worker using a minimal PDF writer rather than a heavy layout engine, because the content is lines, text labels and page boxes — nothing that needs a full document model. Keeping drafting in the browser has real trade-offs. The upside: measurements never leave the device, there's no server round trip, and the preview updates as you type. The downside: the size table and validation logic ship to the client, and I can't quietly fix a drafting bug for existing users without them reloading. I accept that because the alternative — server-side drafting — would mean sending body measurements to a backend for no functional gain. Fabric yardage estimation runs on the same geometry. I compute the bounding box of each pattern piece, add seam allowance and a packing margin, and estimate how many metres of fabric at a given width are needed. It's an estimate, not a nesting solver. I label it as an estimate in the UI because pretending otherwise would be dishonest. Mistakes and what I'd do differently Mixing units in the geometry layer. Early on, some steps worked in centimetres and some in millimetres. The fix was a hard rule: measurements enter in centimetres, get converted once at the boundary, and everything downstream is millimetres. If I started again I'd make that conversion a typed wrapper so it can't be skipped. Deriving darts too late. I originally computed darts after building the panel outlines, which meant the outlines had to be rebuilt. Now darts are computed first and the panel outline is constructed around them. Fewer passes, fewer inconsistencies. Treating the size table as truth. The starting size chart is just a set of initial values to get a preview on screen. It isn't any brand's chart and it isn't a standard. I now frame it in the UI as a starting point, not a grading system, because users were reading it as authoritative. Not separating drafting from presentation early enough. The first version drew directly to canvas inside the drafting functions. Refactoring to pure geometry functions returning points made the SVG preview, the PDF exports and the projector file all fall out of one source of truth. That refactor cost a weekend and saved much more. Underestimating the tiled PDF. Page clipping and overlap marks took longer than the drafting itself. If I did it again I'd write the tile-slicing geometry as a standalone, unit-tested module before wiring it to PDF output. What the free/paid split means for the code Drafting and preview are free and unlimited without sign-up, so the drafting pipeline has no auth gate and no rate limiting. The paid part is the download: one download gives the tiled home-print PDF, the A0 file, the projector file and the SVG together. Credits are per garment (10 credits per garment, 5 for small items), and there are one-off and monthly options. That split shaped the architecture: the expensive-to-generate artefacts (PDFs) are produced only at download time, while the cheap, interactive part (drafting and preview) runs continuously in the browser. Closing The bodice block is the hardest pattern in SewDraft because it has the most dependent construction steps and the most measurement sensitivity. Modelling it as a pure function from measurements to named points, then rendering those points to SVG and PDF, is what made the rest of the patterns — skirts, T-shirt, pyjama pants — mostly a matter of writing new construction graphs against the same primitives. If you're building something similar, start with the point graph and the unit boundary; everything else gets easier after that.",
+            "url": "https://dev.to/jay_sewdraft/how-sewdraft-drafts-a-bodice-block-pattern-from-your-measurements-in-the-browser-30ma",
+            "source": "DEV Community",
+            "category": "web",
+            "tags": [
+                "developpement",
+                "programmation",
+                "typescript",
+                "web"
+            ],
+            "published_at": "2027-01-01T04:40:59+00:00",
+            "collected_at": "2027-01-01T04:50:31.251060+00:00"
+        },
+        {
+            "id": "a5d58049e075bdca88d1f1c6042b9e13fdddbb508bf5c21f15113466cb5fa202",
+            "title": "MonkeyAI Model Grants: Catch a Typo, but Plan for Omission",
+            "description": "A model record can look empty for two different reasons: a grant key is misspelled, or the key was never sent. Those failures need different checks. In the MonkeyAI model editor, authorization.group_ids maps to groupIds and authorization.user_ids maps to memberIds , with a missing list defaulting to [] ; enabled is read separately, and the editor state is not the server's access-control decision ( models-page.tsx ). This article shows how a pre-save JSON Schema check can catch the typo but still allow the omission, so you can choose which failure you actually want to reject. The guarantee split: closed object vs required property JSON Schema treats these as separate controls. For object schemas, declaring a property does not require its presence; unmatched properties are accepted by default; additionalProperties: false closes an object with respect to the properties declared in that subschema ( JSON Schema object reference ). That distinction matters here because the editor already substitutes [] when a list is missing. A closed schema can reject a misspelled sibling key such as groups , but it will still accept an object where group_ids is absent unless required says otherwise. Schema acceptance therefore tells you something about key names, not about whether a grant list is non-empty or whether the server will allow access. Hand-check: one hypothetical schema, three payloads Assume, hypothetically, that a pre-save validator applies schema S before a payload reaches the editor. This snippet and the payloads below are illustrative and untested; validate them by inspection against the two sources cited above. { \"type\" : \"object\" , \"properties\" : { \"authorization\" : { \"type\" : \"object\" , \"properties\" : { \"group_ids\" : { \"type\" : \"array\" , \"items\" : { \"type\" : \"string\" } } , \"user_ids\" : { \"type\" : \"array\" , \"items\" : { \"type\" : \"string\" } } } , \"additionalProperties\" : false } } } Schema S deliberately has no required array. Decision rule: a payload passes S if every property inside authorization is either group_ids or user_ids and has the declared array type; at the top level, authorization is declared but not required. Hypothetical payload Result under schema S Editor projection if it reaches the editor Reason A: authorization has group_ids: [\"g-eng\"] , user_ids: [\"u-7\"] Valid groupIds: [\"g-eng\"] , memberIds: [\"u-7\"] Both keys are declared and match their array types. B: authorization has groups: [\"g-eng\"] , user_ids: [\"u-7\"] Invalid If validation is bypassed: groupIds: [] , memberIds: [\"u-7\"] groups is unmatched inside authorization , so additionalProperties: false rejects it; the editor finds no group_ids . C: authorization has only user_ids: [\"u-7\"] Valid groupIds: [] , memberIds: [\"u-7\"] No unmatched key exists, and group_ids is declared but not required. Now change one input only: remove additionalProperties: false from the authorization subschema and re-evaluate payload B. Under the default behavior, unmatched properties are accepted, so B becomes valid; if passed through, the editor still projects groupIds: [] because group_ids is absent. Payload C is unchanged and remains valid either way. Conversely, add \"required\": [\"group_ids\", \"user_ids\"] inside authorization while keeping additionalProperties: false . Payload C now fails validation as well as payload B. That catches omissions, but it also rejects payloads that intentionally carry only one list, which the editor would otherwise accept and project as an empty list for the absent side. Required vs closed: choose the failure you can tolerate A typo and an intentional empty grant list can both look like [] after editing, but they are not the same input problem. Closing the object targets wrong key names. Marking lists as required targets missing keys. Adding both gives the strictest pre-save check, at the cost of rejecting payloads that omit a list on purpose. Two limits keep this from becoming an access guarantee. First, the editor fields describe editor state, not the server's access decision; a schema-valid payload does not prove the model is enabled or reachable. Second, the supplied source does not say whether the production backend rejects unknown keys or how it treats omitted lists on save. To settle those questions, inspect the server-side validation path or test the API in a non-production environment; do not infer them from the editor projection. AI disclosure: This draft was written with AI assistance. The team preparing material on this project commissioned this article. The schema and payloads are hypothetical illustrations, not reports of executed tests. A human should verify the technical claims, examples, and current platform policies before publishing. This article was created with AI assistance.",
+            "url": "https://dev.to/christineclarke88/monkeyai-model-grants-catch-a-typo-but-plan-for-omission-3b23",
+            "source": "DEV Community",
+            "category": "web",
+            "tags": [
+                "developpement",
+                "programmation",
+                "web"
+            ],
+            "published_at": "2027-01-01T04:40:45+00:00",
+            "collected_at": "2027-01-01T04:50:31.251554+00:00"
+        },
+        {
+            "id": "26bd4c457b4fb9f02a5795f60b768c06181a3733689f243cf3e4b67173378606",
+            "title": "MonkeyAI Onboarding: Two Admin Records, One Client Check",
+            "description": "An administrator can add a person to a self-hosted MonkeyAI workspace, see that person in the member list, and still have nothing to hand the person for a model conversation. The setup guide keeps member creation and model access in two separate admin areas, and it treats client selection as a later step. The practical takeaway is to record those two admin facts separately, then treat the client check as a separate observation rather than something the first screen proves. Two admin records before the client check The official MonkeyAI setup guide places member creation in System → Members / Groups and the model grant in Resources → Models ( setup guide ). The same section describes a later event: a member signs in to the client and selects a model in a conversation. When the model is missing, the guide advises checking whether it is enabled and accessible to the member or group ( same setup section ). Those steps give a handoff record three observable items: A member record exists in Members / Groups. The model's enabled state is true. A grant is recorded for that member, or for a group the member belongs to. The guide describes admin steps and a missing-model check; it does not define a server-side access algorithm, group-membership rules, or client behaviour in every state. Record only what can actually be observed, and mark unobserved items as unknown. Worked handoff check with invented records All names and states below are invented for illustration. The three-check rule is a proposed handoff reading of the guide, not a claim about MonkeyAI server code. Start with one hypothetical request: member mira should use model atlas-chat . In System → Members / Groups , record whether mira exists. In Resources → Models , record whether atlas-chat is enabled, and whether a grant lists mira directly or lists a group she belongs to. Mark the case ready for client check only when all three items are present: member record, enabled model, and grant recorded for the member or a known group. Otherwise record the failing item. After that, ask the member to sign in and select atlas-chat in a conversation. Keep the member's report as a separate record. Hypothetical case Member record Model enabled Grant record Expected handoff status Rule calculation A mira present true none for mira or her group Blocked Grant condition is false B (A with one input changed) mira present true direct grant to mira Ready for client check All three conditions are true C (B with one input changed) mira present false direct grant to mira Blocked Enabled condition is false D (alternative grant path) mira present true grant to group content ; mira observed in content Ready for client check Accessible through a group Case B differs from case A in exactly one input, the grant record, and flips the expected output from blocked to ready. Case C changes only the enabled state from case B and flips it back. Case D is an alternative path, not evidence that group membership is automatic: if mira 's membership in content has not been observed, do not mark the grant condition as satisfied. Check, failure modes, and where this stops A reader check is to re-read the two admin screens and verify that every \"present\" value in the record can be seen there, naming the screen for each value. Then compare the client report with that record. Do not treat a passed handoff lookup as proof that the member will see the model in the client. Common failure modes in this task are marking the request complete because the member exists, toggling enabled while ignoring the grant record, and counting a group grant without establishing that the member belongs to the group. The guide's own missing-model advice names both enabled and accessible, so checking only one of those conditions is incomplete. This checklist has a clear boundary. The cited guide does not specify a next diagnostic when the model is enabled and accessible yet absent from the client; that case should be recorded as unresolved and investigated through direct observations of the client and server-side authorization, not guessed from the admin screens. A handoff record is a human evidence log, not proof of backend enforcement. AI disclosure: this draft was written with AI assistance. It is an illustrative, untested walkthrough; before publication, a human should verify the current official setup guide and DEV's rules. The team preparing material on this project commissioned this article. This article was created with AI assistance.",
+            "url": "https://dev.to/andrewcooper578/monkeyai-onboarding-two-admin-records-one-client-check-142i",
+            "source": "DEV Community",
+            "category": "web",
+            "tags": [
+                "developpement",
+                "programmation",
+                "web"
+            ],
+            "published_at": "2027-01-01T04:40:31+00:00",
+            "collected_at": "2027-01-01T04:50:31.252103+00:00"
+        },
+        {
+            "id": "2b93621e2b69224d4741aef659a10c241435fc8d508721d008dd12622db2b5f0",
+            "title": "Lazy-Loading a YouTube Embed Without Slowing the Page",
+            "description": "A YouTube video on a service page can help people trust a business. But a normal embed loads a lot of extra files as soon as the page opens, even if nobody presses play. Why it slows things down The standard embed loads the player and its scripts straight away. On a phone with a slow connection, that can delay the rest of the page. Use the browser's lazy loading Adding the loading attribute set to lazy on the embed frame asks the browser to wait until the video is near the screen. Or show a thumbnail first A lighter approach shows only the video's thumbnail with a play button, and loads the real player when it is tapped. Several well-known open source components do this. Keep a text summary Write a short summary of the video near it, so people who don't play it still get the point. Measure before and after Run the page through PageSpeed Insights before and after the change so you know it helped. The video stays, and the page stops making every visitor pay for it. Written by Hiba, a performance marketer in Kannur, Kerala who works with local businesses on their ads and websites. You can find me at heibaah.com .",
+            "url": "https://dev.to/hiba_e/lazy-loading-a-youtube-embed-without-slowing-the-page-1cf",
+            "source": "DEV Community",
+            "category": "web",
+            "tags": [
+                "developpement",
+                "programmation",
+                "rust",
+                "web"
+            ],
+            "published_at": "2027-01-01T04:40:20+00:00",
+            "collected_at": "2027-01-01T04:50:31.252247+00:00"
+        },
+        {
+            "id": "05d26b7a1c155b4e979b2f5d838df29ecd1a1f08b3417253dc3d597fa6f53852",
+            "title": "Why Python int() Accepts '4_2' and '+42' and What That Means for API Validation",
+            "description": "If an API identifier must contain only ASCII decimal digits, validate the original string before calling int() . If you want flexible numeric input, conversion alone may be appropriate. The distinction matters whenever an API specifies how a number must be written. A successful conversion tells you that the input represents an integer according to the converter's rules. It leaves a separate question open. Did the client send the representation your API permits? Consider an endpoint that expects a decimal identifier. A natural implementation is to call int() and reject the request if conversion raises ValueError . That sounds reasonable until you look at which strings actually reach the exception handler. A six-case probe The following loop tests four alternative representations of the same decimal integer and two strings that resemble other numeric formats. It uses repr() to make the surrounding spaces visible and prints the exception class when conversion fails. for text in [ \" 42 \" , \"+42\" , \"4_2\" , \"042\" , \"42.0\" , \"0x10\" ] : try : print ( repr ( text ) , \"->\" , int ( text ) ) except ValueError as exc : print ( repr ( text ) , \"->\" , type ( exc ) . __name__ ) The local run on Python 3.13.7 produced the following output. ' 42 ' -> 42 '+42' -> 42 '4_2' -> 42 '042' -> 42 '42.0' -> ValueError '0x10' -> ValueError The interesting result is how much information disappears in the first four conversions. Each input has a different spelling, yet all four produce the same integer. Where conversion and validation disagree Suppose the API contract allows one or more ASCII digits, including leading zeros. Under that contract, the first three successful conversions should have been rejected. Input Conversion result Meets the digits-only contract? \" 42 \" 42 No, surrounding spaces \"+42\" 42 No, leading plus sign \"4_2\" 42 No, underscore separator \"042\" 42 Yes, all characters are digits \"42.0\" ValueError No, decimal point \"0x10\" ValueError No, hexadecimal prefix The contradiction is easy to reproduce. Define a valid identifier as a string containing only ASCII digits, then use successful integer conversion as the acceptance condition. The input \"4_2\" passes that condition despite containing a character the contract forbids. An exception handler covers the last two rows. It cannot enforce the policy for the first three because those conversions succeed. What the default conversion accepts With the default base of 10, int() accepts surrounding whitespace, a leading plus sign, underscore digit grouping and leading zeros in the forms shown above. The two failures help establish the boundary of that behavior. \"42.0\" expresses a mathematically integral value using decimal-point notation. The string still fails integer conversion. The converter does not first interpret the text as a floating-point number and then check whether its fractional part is zero. \"0x10\" uses a hexadecimal prefix. The default decimal conversion rejects it. Accepting hexadecimal notation would require a deliberate choice of base, which would also change the input policy. The probe covers these six exact strings. It does not establish that underscores work in every position or that every variation of whitespace, sign or prefix behaves identically. A contract that specifies allowed characters can avoid depending on those details. Validate the wire format before converting For an identifier defined as one or more ASCII decimal digits, keep the original string available until the format check is complete. A straightforward validation sequence is: Require a string if the request format permits values of different types. Check text.isascii() and text.isdigit() on the original string. Reject the input if the check fails. Convert the accepted string with int(text, 10) if the application needs an integer. Apply any numeric bounds required by the identifier contract. The two string methods serve different purposes. isascii() restricts the character set to ASCII. isdigit() requires a nonempty sequence of digit characters. Together they express the intended character rule directly. The order matters. Calling strip() before validation would remove the evidence that \" 42 \" contained spaces. Converting first would erase even more distinctions. Once you have the integer 42 , you cannot determine which of the four successful inputs produced it. Keep conversion error handling where the application needs it. A character check establishes the spelling of the input. It does not establish that an arbitrarily long digit string can be converted or that the resulting value fits the application's permitted range. Decide what leading zeros mean The \"042\" case deserves a separate decision because it satisfies an ASCII digits check and converts successfully. There are several reasonable contracts for this input. Decimal quantity. Accept \"042\" and use the integer 42 . Canonical decimal identifier. Reject leading zeros on multi-digit strings. Decide separately whether the single digit \"0\" is valid. Fixed-width identifier. Preserve the original string and validate its required length. The leading zero may carry information that conversion would discard. For a canonical representation, the additional condition can be written as len(text) == 1 or text[0] != \"0\" after the nonempty digits check succeeds. If the identifier is fundamentally textual, consider whether the application needs integer conversion at all. A valid digit sequence can remain a string throughout processing when its exact spelling matters. When flexible conversion is useful A person entering a decimal quantity may reasonably expect surrounding spaces or a leading plus sign to be accepted. Underscore grouping may also be useful when entering a long number in a technical interface. If those representations are welcome and the application cares only about the resulting integer, int() provides a direct conversion path. The application can handle ValueError and then check the numeric range. That choice still needs to be deliberate. An interface that welcomes surrounding spaces but forbids underscore grouping has a more specific policy. It needs a format check that reflects that distinction. Applicability and verification checklist Use an ASCII digits check followed by decimal conversion when the wire format requires ASCII digits and downstream code needs a numeric value. Use flexible conversion when alternative spellings are acceptable. Preserve the string when width or spelling is part of the identifier's meaning. Before adopting either approach, verify the contract against the implementation. [ ] Run the six-case probe in the target environment and compare its output with the local results above. [ ] Confirm whether surrounding whitespace, a leading plus and underscore grouping should be accepted individually. [ ] Verify that a digits-only validator rejects \" 42 \" , \"+42\" and \"4_2\" even though conversion succeeds. [ ] Decide whether \"042\" should be rejected, preserved or converted to 42 . [ ] Test empty input and non-ASCII digits against the chosen character policy. [ ] Check length limits, conversion errors and numeric bounds separately. [ ] Confirm that no earlier normalization step removes characters the wire format is supposed to reject.",
+            "url": "https://dev.to/jonasberg26/why-python-int-accepts-42-and-42-and-what-that-means-for-api-validation-1g2k",
+            "source": "DEV Community",
+            "category": "developpement",
+            "tags": [
+                "developpement",
+                "git",
+                "programmation",
+                "python",
+                "web"
+            ],
+            "published_at": "2027-01-01T04:39:59+00:00",
+            "collected_at": "2027-01-01T04:50:31.252995+00:00"
+        },
+        {
+            "id": "aa86e42f7eb8e36c8b1f52ba48b2dc7d7dc892a6e20364b1dc9d563adaa9bfa1",
+            "title": "4 Silent False-PASS Bugs I Caught Auditing My Own Pre-Release CLI",
+            "description": "I build a pre-release checklist CLI: one command reads a repo offline, runs rules across five stacks (frontend, Supabase, Firebase, payments, auth), and exits 0 (pass), 1 (fail) or 2 (inconclusive). It ships 120 checks, one patch file per finding ID, and a GitHub Actions gate. Before shipping version 2.0.3 I did what I should have done earlier: I audited my own v2.0.2 build and tried to break the exit codes. I found four places where the tool could report exit 0 even though it had not actually checked what it claimed to check. A crash gets your attention. A silent false PASS does not — and it is the one a CI gate can least afford. This is the postmortem: what each bug was, how to reproduce it, what changed in 2.0.3, and what the kit still does not cover. Why a false PASS is worse than a crash The whole value of a gate is the meaning of its exit code. Exit 0 is read as \"these checks ran and found no open P0/P1\". If exit 0 can also mean \"the check never ran\", \"the scan stopped early\" or \"the gate process died\", then a green check stops being evidence. The four bugs below all had the same shape: an error path ended in success instead of an inconclusive result. Bug 1 — PS-B: the walk stopped at 5,000 files and still PASSed walkFiles() stops at a maxFiles cap (5,000 files by default) so a giant monorepo cannot hang the scan. It already knew it had truncated — it returned truncated: true — but the run never propagated that to the report. A repository bigger than the cap came out with no trace of the cap in the report. How I reproduced it: I took the kit's clean frontend fixture (the one that normally passes) and added a zz-bulk/ folder of 5,005 tiny files ( export const v = 1; ). v2.0.2, frontend stack gate: PASS P0 0 / P1 0 / P2 0 / PASS 8 / INCONCLUSIVE 0 → exit 0 In 2.0.3: walkFiles() returns a truncation object alongside truncated: true (limit, maxFiles, filesKept, message). The run keeps those in a run-level store ( resetTruncations() / takeTruncations() ). Just before finalizeReport() , the run drains the store and adds one SCAN_TRUNCATED inconclusive entry per root and cap. Same fixture, same command, on the shipped 2.0.3 kit (trimmed): $ node core/preship.mjs frontend --root ../fixture-5005 --out preship-out ... [INCONCLUSIVE] SCAN_TRUNCATED file scan stopped at the 5000-file cap (5000 files kept) under .../fixture-5005; the remaining files were NOT scanned, so missing findings cannot be ruled out. Narrow --root, exclude folders with --exclude, or split the project and re-run. This is not a pass. gate: INCONCLUSIVE P0 0 / P1 0 / P2 0 / PASS 8 / INCONCLUSIVE 1 $ echo $? 2 A truncated scan is never a pass now. Exit 2 fails the CI gate unless every inconclusive entry is STACK_NOT_APPLICABLE . In an all run of a 5,005-file root, the 5,000-file frontend walk and the 3,000-file auth walk both hit their caps, and each one adds its own SCAN_TRUNCATED entry (deduplicated per root and cap). What I deliberately did not change: individual files skipped for being too large, too deep or a symlink stay non-blocking. Making all of those exit 2 would make almost every real repo permanently inconclusive and the gate useless. Bug 2 — PS-F: the CI gate passed on exit codes it did not recognise The workflow's Enforce gate step reads steps.gate.outputs.exit_code . In v2.0.2 it failed on 1 , handled 2 as documented, and for anything else — an empty value, 137 (killed), 127 (command not found), a garbage value — it printed ::warning:: and let the job pass: // v2.0.2 — the last branch of the Enforce gate step if ( gateExit !== '0' && gateExit !== '2' ) { console . log ( `::warning::PreShip OS exit code output is missing or unexpected (\"${gateExit}\"). The gate was judged from report.json only.` ) ; } console . log ( notApplicable . length > 0 ? 'pre-ship gate: PASS (not-applicable stacks ignored)' : 'pre-ship gate: PASS' ) ; I pulled that step out of the v2.0.2 workflow and ran it against a passing report.json with GATE_EXIT set to '' , 137 , 127 and exit_code=1 . All four exited 0 with pre-ship gate: PASS . In 2.0.3 that branch is ::error:: + process.exit(1) : // v2.0.3 if ( gateExit !== '0' && gateExit !== '1' && gateExit !== '2' ) { console . log ( `::error::PreShip OS exit code is missing or abnormal (\"${gateExit}\"). Only 0 (pass), 1 (open P0/P1) and 2 (inconclusive / STACK_NOT_APPLICABLE only) are accepted. ...` ) ; process . exit ( 1 ) ; } The only exception is the documented one: exit 2 passes only when every inconclusive entry is STACK_NOT_APPLICABLE . The same four inputs now exit 1. The test that asserted the old behaviour (\"missing exit code on a pass report → exit 0 with a warning\") was itself a bug; I replaced it with real cases: missing, 137 , 127 , 'exit_code=1' . Bug 3 — PS-E: all --live skipped Firebase credentials silently If Firebase files were present but neither --project / FIREBASE_PROJECT_ID nor --api-key / FIREBASE_API_KEY was given, a single-stack firebase --live run correctly recorded INPUT_REJECTED (rule H7). But under all --live the code had an if (!isAll) guard around that path, so it skipped quietly. That if (!isAll) guard is gone. A repo with Firebase files and no credentials now records the same INPUT_REJECTED (stack firebase , rule H7 ) under all --live , and the gate turns inconclusive (exit 2) instead of passing on report.json . Repos with no Firebase files are still STACK_NOT_APPLICABLE — no new false positives. Bug 4 — PS-D / PS-G: path inputs could escape Three inputs accepted paths that left the directory they were supposed to stay in: --supabase-dir accepted absolute paths and .. escapes (no check at all). --viewports accepted .. , absolute paths outside the working directory, and symlink escapes. The workflow's PRESHIP_KIT staging step checked the start of the path but not middle segments, so tools/../x got through to rm -rf . In 2.0.3: --supabase-dir must be a relative path inside --root (absolute, .. and NUL are refused). --viewports must stay inside the current working directory ( .. , absolute paths outside cwd, null bytes and symlink escapes are refused; an absolute path inside cwd still works, and macOS /var symlinks are compared by realpath). A refused path is INPUT_REJECTED with exit 2, before any stack runs (trimmed): $ node core/preship.mjs supabase --root ../fixtures/supabase/fixed --supabase-dir ../outside --out out1 [INCONCLUSIVE] INPUT_REJECTED path refused: --supabase-dir ../outside: path escapes the root directory gate: INCONCLUSIVE P0 0 / P1 0 / P2 0 / PASS 0 / INCONCLUSIVE 1 The staging step refuses . , .. , empty segments and backslashes in the middle of $KIT — tools/../x , tools/./x , tools//x all exit 1 before anything is deleted. With the v2.0.2 workflow, PRESHIP_KIT=tools/../victim/kit staged the folder and then deleted it with rm -rf ; the v2.0.3 workflow exits 1 and leaves the folder in place. Verification: what was actually run All of this was run locally on Linux with Node 22.24.0: run-all.mjs: 594 checks · 592 passed · 0 failed · 2 skipped (exit 0) Day 1 fixtures 60 checks (59 pass, 1 skip) Day 2 supabase 94 / 94 Day 3 firebase+auth 211 / 211 Day 4 payments 78 checks (77 pass, 1 skip) Day 5 v2.0.1 suite 54 / 54 Day 6 v2.0.2 suite 97 / 97 The 2 skips are the Playwright browser suites (the viewport suite and the scorecard UI suite) — Playwright is not installed here, so they were skipped, not passed. The v2.0.2 run had executed those two suites on Node 22.12.0 and 20.19.5; I did not re-run Node 20 for 2.0.3. New tests cover the four fixes: a 5,005-file fixture root → SCAN_TRUNCATED and exit 2; all --live with Firebase files and no credentials → INPUT_REJECTED ; --supabase-dir ../outside , --supabase-dir /etc , --viewports ../outside.json , absolute --viewports outside cwd → refused; the extracted staging bash with PRESHIP_KIT=tools/../x → exit 1. ci/pre-ship.yml (v2.0.3) passes actionlint 1.7.12. I have not yet run it on hosted GitHub Actions. Three real limits File-count caps. Very large monorepos get SCAN_TRUNCATED (inconclusive). That is the honest answer, but it means the scan is not complete for them. Browser checks need Playwright. The four-viewport pass runs only if Playwright Chromium is installed locally; otherwise those two suites are skipped. Live Firebase checks need explicit credentials. And this is a static/config gate, not a penetration test — no SOC 2, PCI-DSS or ISO compliance, advisory snapshot dated 2026-12-29, dynamic DO $$ SQL read only for two literal patterns. Takeaway If you build a pre-release CLI, test the failure paths as hard as the detection rules. The bugs that cost you are the ones that look like success. If you want to inspect the ruleset: the free Starter Pack is on Gumroad — https://jinrov.gumroad.com/l/preship-starter — 15 P0 checks as an offline HTML checklist and a two-page PDF, plus one Supabase anon-key probe and one public four-viewport snippet. The full kit is at https://jinrov.gumroad.com/l/preship-os — 120 checks, five stacks, 56 patch files, $39 once, 14-day refund, personal license for one buyer. Disclosure: this post was drafted and edited with AI assistance; every test count, repro output and bug fix in it was run locally on Node 22.24.0.",
+            "url": "https://dev.to/jinrov72/4-silent-false-pass-bugs-i-caught-auditing-my-own-pre-release-cli-28h0",
+            "source": "DEV Community",
+            "category": "linux",
+            "tags": [
+                "developpement",
+                "git",
+                "linux",
+                "macos",
+                "programmation",
+                "web"
+            ],
+            "published_at": "2027-01-01T04:39:52+00:00",
+            "collected_at": "2027-01-01T04:50:31.253925+00:00"
+        },
+        {
+            "id": "81f142907abb42354e110bb5bae2f671d4f6d31d990ede71d23a50ffab957c00",
+            "title": "Localize Product Hooks by Scene, Then Audit Every Claim",
+            "description": "Why a feature-first opening fails overseas A bottle that opens with one hand is a fine spec. Shipped straight into an overseas opening line, though, it reads like a spec sheet — and spec sheets do not stop a scroll. The problem is not the feature. It is that the feature arrives with nobody attached to it. The source post from 出海工具 Bot (a Telegram bot channel at https://t.me/koso06_bot ) frames the problem as one cup, many markets: how do you say the opening line overseas? Its answer is a three-step loop — scene first, draft in multiple languages, then audit the translation against what you actually claimed. Put the selling point inside a scene Start by relocating the claim into a moment. Instead of leading with single-hand opening, lead with the situation that makes single-hand opening matter: 单手开盖 -> 另一只手正拉着扶手 -> 怎么喝到咖啡？ one-hand lid -> other hand is on the handrail -> how do you drink coffee? That chain is the entire argument. The lid stops being a mechanical detail and becomes the answer to a question the viewer has already asked. The source uses the early-morning commute as its scene. Any concrete moment works, as long as the audience recognizes themselves in it. If you cannot picture the second hand doing something else, the scene is not specific enough yet. Draft the multilingual version with /rewrite Once the scene is settled, hand it to the bot and use /rewrite to produce opening drafts in more than one language. The source example targets English, Spanish and Indonesian. The important detail is what you feed in: the scene, not the spec. If you paste the spec list, every language will restate the spec list. Treat each output as a native draft for that language, not as a translated spec sheet. This is an illustrative workflow drawn from the source; model output quality will vary with your input, so budget editing time. Audit the translation against the original claim This is the step most teams skip. Rewrite models optimize for a convincing line, and convincing lines drift. The drift is systematic rather than random: the model fills gaps with whatever a product ad is supposed to say. In the source example, a generated draft added an insulation duration that was never in the original selling points — exactly the kind of number a cup ad sounds like it should have. Run a claim-by-claim diff: every promise in the translated opening must trace back to an item on the original list. Anything that does not trace, delete. Then delete anything you cannot physically demonstrate on camera. Keep: actions the viewer can watch you perform, such as a one-hand open while the other hand holds the rail. Drop: durations, certifications, comparisons and performance figures that appear nowhere in the source. A pre-publish checklist [x] Selling point lives inside a scene, not a spec list [x] /rewrite produced one draft per target language [x] Each draft reviewed by someone fluent in that language [x] Every claim traced back to the original selling-point list [x] Added claims (insulation time, etc.) removed [x] Remaining claims are demonstrable on camera The final opening should contain only actions you can film in one take. A line that needs a lab to defend is not worth the takedown risk. What to take away Localization starts before translation. Move the feature into a scene at home, generate drafts across languages, then audit each draft against what you actually claimed. The bot and its /rewrite command are the middle step; the claim audit is what keeps the copy honest and the account safe. Source: 出海工具 Bot — 同一只杯子，海外开场怎么说？",
+            "url": "https://dev.to/tdjiwhmoznae/localize-product-hooks-by-scene-then-audit-every-claim-4e8l",
+            "source": "DEV Community",
+            "category": "developpement",
+            "tags": [
+                "developpement",
+                "programmation",
+                "web"
+            ],
+            "published_at": "2027-01-01T04:39:39+00:00",
+            "collected_at": "2027-01-01T04:50:31.254371+00:00"
+        },
+        {
+            "id": "970c589f5f02d7b9aae27d5df46707312bf2dd67b420b9b0159d8bb75152c843",
+            "title": "Designing an Approval Queue for Local Outreach: Where the Human Gate Sits",
+            "description": "Most outreach tools are sold on the first step: find prospects faster. The interesting engineering question sits later in the pipeline. Who approves a message before it leaves, from whose inbox does it send, and what stops the sequence when a human replies? Local Mint AI is a useful case study because its vendor-described workflow puts a human gate in the middle instead of at the end. I have not hands-on tested it and had no review access, so treat the stage descriptions below as vendor claims to verify, and the control placement as the part worth stealing for your own stack. The pipeline, stage by stage [one-sentence brief] | v [discovery: map listings + open web] | v [owner identification + buying signal] | v [draft: first email + two follow-ups] | v [APPROVAL QUEUE <- human gate] | v [send from your own inbox, spaced, daily limits] | v [reply sorting: interested owners first] | +--> stop on reply / stop on opt-out Discovery starts from one sentence about what you sell and where. The vendor says it searches map listings and the open web, reads company websites, tries to identify the owner behind each business, and surfaces a visible problem: no website, a low rating, or no listed phone number. That signal matters architecturally. A pitch anchored to an observable fact is easier for a human reviewer to approve or reject than a generic template, because the reviewer can check the claim in seconds. Drafting produces a personal first email plus two follow-ups for the prospects you pick. Nothing about that stage is unusual. The queue after it is the design decision. Why the approval queue changes the risk model In a fully automated sender, quality control is a sampling problem. You inspect a few outputs and hope the rest behave. In an approval-first outbox, quality control is a per-message decision: approve, edit or reject, one click each. That is slower by design, and the slowness is the point. It caps volume at what a human can actually read, which also caps the blast radius of a bad data source. But notice where the risk lands. Approved mail sends from your own Gmail, Outlook or domain inbox. Deliverability, domain reputation and spam complaints are yours, not the vendor's. The human gate protects message quality; it does not transfer sending risk. Practical controls that belong at this stage, whatever tool you use: A separate sending domain, with authentication set up before the first send. Warm-up and low starting volume, even if the tool allows more. Spacing inside business hours, with a daily limit you chose on purpose. A pause switch you can reach without digging through settings. The vendor lists several of these in the front end: sending spaced in business hours with daily limits, a pause switch, a pre-send safety check, practice mode, and a built-in opt-out line and postal address. The exact daily sending limits are not disclosed in the material I read, and the scope of the safety check is not detailed. Verify both in the account before connecting an inbox, and confirm the approval default really is approval-first. Data quality is the unverified stage Owner identification is where this category of tool usually fails quietly. An email can be stale, guessed, or a shared inbox that never reaches the owner. A checked address is not permission, and a buying signal is not proof of demand. The front end, per the JV doc, allows up to 100 searches per day and saves leads to a database with filters and CSV export. That export matters: it lets you inspect the data outside the tool before a single message sends. If you evaluate any tool like this, spend your first session reading rows, not sending mail. Demo counts deserve the same scepticism. Hundreds of businesses found, with a smaller subset carrying owner emails, is a vendor example, not a result. The ratio that matters is reachable owners with a valid address and a real problem, and that ratio is unverified here. Reply handling closes the loop The vendor says follow-ups stop when someone replies or opts out, and replies are read, labelled and sorted with interested owners first. Stop-on-reply and stop-on-opt-out are compliance controls, not conveniences. If they fail, every later message in the sequence becomes a liability. Suppression is still your job. Lawful basis, honest identification, a working opt-out, a postal address and honouring recipient rules sit with the sender. Tooling can make those steps easier; it cannot make them optional. Where the paid tiers redraw the architecture The front end is not the whole system. Lead scoring, competitor research and analytics sit in a Pro upgrade. Recurring automated discovery and scheduled campaigns sit in an Automation upgrade. Client workspaces, white-label reporting and the commercial agency licence sit in an Agency upgrade. That boundary matters if you are designing a service around the tool. Anything client-facing, and anything that runs on a schedule without you, is an upgrade decision, not a front-end feature. Automation controls in particular change the risk model again: a scheduled campaign plus a weak approval habit is how a careful workflow turns into a blaster. Price, with the discrepancy left in Checked Dec 31, 2026: the front end was advertised at $36.95 one-time, or $30.95 with coupon LMAI6. A third-party checkout recheck on Dec 20, 2026 reported $38.30, or $32.30 with the same coupon. Pro was listed at $67 or $57 downsell, Automation at $97 or $87, Agency at $147 or $137. The vendor states a 30-day money-back guarantee subject to its refund terms. Do not budget from advertised figures. Confirm the JVZoo checkout total, tax, coupon acceptance and single-payment wording on the day you buy. If you want the commercial side of the same analysis, the approval-queue workflow behind the pitch tool is written up with the full funnel, the buy/skip criteria and the dated price conflict. The transferable lesson is smaller than the product: put the human gate where a reviewer can still check the claim, keep sending identity separate from your main domain, and treat stop-on-reply as a correctness requirement. Any outreach stack that gets those three right is safer than a faster one that does not. Disclosure: SmartToolsRadar may earn an affiliate commission if you buy through links in the full review, at no extra cost to you. This post is research based on vendor material read Dec 31, 2026, written with AI assistance and human editing. We have not hands-on tested Local Mint AI, so owner-email accuracy, reply rates and bounce rates are unverified.",
+            "url": "https://dev.to/smarttoolsradar/designing-an-approval-queue-for-local-outreach-where-the-human-gate-sits-1cij",
+            "source": "DEV Community",
+            "category": "developpement",
+            "tags": [
+                "developpement",
+                "programmation",
+                "web"
+            ],
+            "published_at": "2027-01-01T04:39:33+00:00",
+            "collected_at": "2027-01-01T04:50:31.255031+00:00"
+        },
+        {
+            "id": "140e8491ac700446ad1e36553aca82db7199a5e36249767d684b72d997984a79",
+            "title": "How to Compare Website Quotes in Sri Lanka Without Getting Lost in the Price",
+            "description": "Disclosure: I work with a small web design studio in Sri Lanka, so I am biased. Two quotes for \"a website\" can differ a lot, and the lower number is not always the better deal. Here is how to compare them fairly without being an expert. Step 1: Put the quotes side by side. Use a simple table with one column per supplier. Rows: pages included, design work, content help, mobile layout, forms, basic search visibility setup, training, hosting, domain, support after launch. Step 2: Mark the blanks. If a quote does not mention a row, do not assume it is included. Ask in writing. Step 3: Separate one-off and repeating costs. Domain, hosting, licences and maintenance usually repeat each year. Ask for the full first-year cost and the second-year cost. Step 4: Ask who owns what. You should know who owns the domain, the site files and any accounts, and what you receive if you leave. Step 5: Ask about changes. How many rounds of revisions are included? What happens when you want an extra page after launch? Step 6: Check the timeline. A date with no milestones is a hope. Ask what the supplier needs from you and by when. Step 7: Look at recent work. Open two or three past projects on your phone. Are they quick and readable? Can you contact the owners for a reference? Once you have the table, the decision is usually clearer than the totals suggested. The studio has a page on what a website quote should include if you want another list to compare against yours. This post was drafted with AI assistance and reviewed by a person.",
+            "url": "https://dev.to/webdesignsrilanka/how-to-compare-website-quotes-in-sri-lanka-without-getting-lost-in-the-price-23b0",
+            "source": "DEV Community",
+            "category": "developpement",
+            "tags": [
+                "developpement",
+                "programmation",
+                "web"
+            ],
+            "published_at": "2027-01-01T04:39:30+00:00",
+            "collected_at": "2027-01-01T04:50:31.255214+00:00"
+        },
+        {
+            "id": "d69e45c6ce2afc83f81a47aff625de9d2a1c603e104560f077a674880af3f5fb",
+            "title": "I, Robot – part 10: The Avoidable Conflict (2012)",
+            "description": "Comments",
+            "url": "http://philosophicalasides.blogspot.com/2012/12/i-robot-part-10-evitable-conflict.html",
+            "source": "Hacker News",
+            "category": "developpement",
+            "tags": [
+                "open-source",
+                "programmation",
+                "startup"
+            ],
+            "published_at": "2027-01-01T04:39:29+00:00",
+            "collected_at": "2027-01-01T04:50:30.966163+00:00"
+        },
+        {
+            "id": "4b9f63ced5df67e37581a93d56865ed64711a97ca02cfebb9ec7b58889ea2a5e",
+            "title": "Before and After: Why Static B2B Contact Forms Quietly Leak High-Intent Leads",
+            "description": "Over the past two weeks at Fraym Studio, we audited more than 50 live advisory, accounting, SaaS, and agency websites across Singapore, Dubai, the UK, and Ireland. The same bottleneck showed up again and again: good firms with strong track records losing warm buyers right at the contact page. The Before Pattern Most service websites still end with a wall of text followed by a blank Name / Email / Message box and a button labeled Submit . That blank box pushes all the thinking onto the buyer. A founder looking for corporate tax help, an audit, or a product launch video suddenly has to write a mini brief from scratch on their phone. Most close the tab and mean to come back later. Three smaller friction points compound the drop-off: Stale copyright dates ( 2016 to 2021 ) or leftover theme demo copy that erode trust in seconds. Generic service lists with zero indication of starting scope or delivery window. Heavy CMS setups paying monthly hosting fees for a page that changes twice a year. The After Pattern Replacing the blank message box with a lightweight 3-question interactive scope check fixes most of the friction without adding bloat: Pick the job first: 3 or 4 plain button choices (for example: Incorporation, Monthly Bookkeeping, Tax Advisory, or Catch-up). Add one qualifier: Company stage, team size, or target timeline via a single tap. Route straight to reply: Collect just name and work email, then deliver a clean pre-scoped summary straight to the team inbox. Shipped as a single static page on Cloudflare Pages ( $0/mo hosting), it loads instantly on mobile, removes plugin maintenance, and turns vague \"need help\" emails into reply-ready inquiries. A Quick Self-Audit You Can Run Today Open your own contact page on your phone and time how long it takes to explain what you need without typing a paragraph. If it feels like homework, a 3-tap intake flow is usually the highest-leverage January upgrade you can ship. What is the worst friction point you still see on B2B service sites?",
+            "url": "https://dev.to/fraym_studio/before-and-after-why-static-b2b-contact-forms-quietly-leak-high-intent-leads-36kb",
+            "source": "DEV Community",
+            "category": "developpement",
+            "tags": [
+                "developpement",
+                "programmation",
+                "rust",
+                "web"
+            ],
+            "published_at": "2027-01-01T04:39:18+00:00",
+            "collected_at": "2027-01-01T04:50:31.255434+00:00"
+        },
+        {
+            "id": "d43469b84ab626c884015bf761d07519e061e55165047c3eb8710f8aad24d8b3",
+            "title": "The Joy of Kintsugi",
+            "description": "Comments",
+            "url": "https://www.autodidacts.io/the-joy-of-kintsugi/",
+            "source": "Hacker News",
+            "category": "developpement",
+            "tags": [
+                "open-source",
+                "programmation",
+                "startup"
+            ],
+            "published_at": "2027-01-01T04:28:53+00:00",
+            "collected_at": "2027-01-01T04:50:30.965934+00:00"
+        },
+        {
+            "id": "466411540763a744c4f829c43c1479f5fb76e0096e46fdb7cd919ef8f077d27b",
+            "title": "ThreatsDay: FBI Data Breach, Record OpenSSH Fixes, AI-Run Ransomware and 17 More Stories",
+            "description": "Some of the software showing up in this week's crime reports is stuff you'd happily pay for. Remote support tools, for one. The people using them to break into networks have little reason to build their own. Even an upgrade meant to make digital wallets safer has ended up costing users millions. AI is making things messier in both directions. Researchers are finding bugs faster, criminals are",
+            "url": "https://thehackernews.com/2027/01/threatsday-fbi-data-breach-record.html",
+            "source": "The Hacker News",
+            "category": "cybersecurite",
+            "tags": [
+                "cybersecurite",
+                "git",
+                "hacking",
+                "ransomware",
+                "vulnerabilites"
+            ],
+            "published_at": "2027-01-01T02:03:26+00:00",
+            "collected_at": "2027-01-01T04:50:28.340001+00:00"
+        },
+        {
+            "id": "58cbe32c4257d39ab6904f663a3f3cb8c162ada538256ae006b12cf01e164259",
+            "title": "The Rest Is Noise",
+            "description": "Comments",
+            "url": "https://blog.coredump.cx/p/the-rest-is-noise",
+            "source": "Hacker News",
+            "category": "developpement",
+            "tags": [
+                "open-source",
+                "programmation",
+                "startup"
+            ],
+            "published_at": "2027-01-01T01:23:40+00:00",
+            "collected_at": "2027-01-01T04:50:30.966024+00:00"
+        },
+        {
+            "id": "2810b7fc116f8250eeb5bd72d3f78db48b05a8a43e2e5b134782ad17cf16fd72",
+            "title": "Keeping SSH keys off my laptop",
+            "description": "Comments",
+            "url": "https://gavin.carothers.name/2026/12/31/keeping-ssh-keys-off-my-laptop/",
+            "source": "Hacker News",
+            "category": "developpement",
+            "tags": [
+                "open-source",
+                "programmation",
+                "startup"
+            ],
+            "published_at": "2027-01-01T01:13:03+00:00",
+            "collected_at": "2027-01-01T04:50:30.965997+00:00"
+        },
+        {
+            "id": "e693b410c8b8f6c8dadc4c7ca4b87db74c6a66977ed1e26ddb16965c2ea16127",
+            "title": "Cookies refreshed: RFC 10025",
+            "description": "Comments",
+            "url": "https://daniel.haxx.se/blog/2027/01/01/cookies-refreshed-rfc-10025/",
+            "source": "Lobsters",
+            "category": "developpement",
+            "tags": [
+                "developpement",
+                "open-source",
+                "programmation"
+            ],
+            "published_at": "2027-01-01T00:34:36+00:00",
+            "collected_at": "2027-01-01T04:50:31.175005+00:00"
+        },
+        {
+            "id": "3233199b4d1b29c85f368d1fa3af534064449e33fa783e918f817d868ce9d25c",
+            "title": "The $25B Eigenvector (2006) [pdf]",
+            "description": "Comments",
+            "url": "https://www.rose-hulman.edu/~bryan/googleFinalVersionFixed.pdf",
+            "source": "Hacker News",
+            "category": "developpement",
+            "tags": [
+                "open-source",
+                "programmation",
+                "startup"
+            ],
+            "published_at": "2027-01-01T00:33:49+00:00",
+            "collected_at": "2027-01-01T04:50:30.965912+00:00"
+        },
+        {
+            "id": "3f56bb3a047586031732dfb1a7c30e1222030ce93f391dedc169159e85611948",
+            "title": "The government squeezes in one more startup stake before 2027",
+            "description": "The FAA is already paying this AI startup to help untangle air traffic, and now it has a shot at owning up to 10% of it, too.",
+            "url": "https://techcrunch.com/2026/12/31/the-government-squeezes-in-one-more-startup-stake-before-2027/",
+            "source": "TechCrunch",
+            "category": "technologie",
+            "tags": [
+                "innovation",
+                "startup",
+                "technologie"
+            ],
+            "published_at": "2027-01-01T00:27:13+00:00",
+            "collected_at": "2027-01-01T04:50:29.844188+00:00"
+        },
+        {
+            "id": "05d54c49ae74f1f77deb539062bd5e272eaefbd19d207fd6effe3646c471b6b8",
+            "title": "Linux Release Roundup (December 2026)",
+            "description": "The clock has just about run down on 2026, but before we all start writing the wrong year on things (no? just me?), there’s time to sweep up a few of December’s other Linux app updates. As ever, these roundups cover the software releases that didn’t get a dedicated post and over-engineered hero graphic. Plenty did: Mozilla Firefox 162 (resolving a 13-year old request), OpenShot 4.3 (GPU-accelerated video effects) and HandBrake 1.12 (Intel VP9). We also saw Fortnite become playable on Linux, officially, albeit in beta and with a supply drop of kernel-tweak caveats – still, one can’t shouldn’t look […] You're reading Linux Release Roundup (December 2026) , a blog post from OMG! Ubuntu . Do not reproduce elsewhere without permission.",
+            "url": "https://www.omgubuntu.co.uk/2026/12/linux-app-release-roundup-december-2026",
+            "source": "OMG! Ubuntu",
+            "category": "hardware",
+            "tags": [
+                "desktop",
+                "intel",
+                "linux",
+                "ubuntu"
+            ],
+            "published_at": "2026-12-31T23:58:01+00:00",
+            "collected_at": "2027-01-01T04:50:34.405557+00:00"
+        },
+        {
+            "id": "57dd37371c9fb579e45053a97d7242c499c2a037ed400ea2e7da9d06c2247153",
+            "title": "Meta: Should Lobsters allow LaTeX in comments?",
+            "description": "I believe LaTeX in comments could elevate the presentation quality of discussion on Lobsters. For example, today I came across this comment by ~thasso : https://lobste.rs/s/bd3lrb/two_notes_on_notation_1992#c_b54ybq It's a wonderful comment, and as a student studying math I can read LaTeX. Even then, I greatly appreciated the clear presentation in the attached rendered PDF of the comment. As far as implementation goes, this doesn't look too difficult. I'm no professional Rubyist, but if my reading is correct , the markdown library lobste.rs uses for markdown parsing supports parsing math, though this feature is disabled by default. I think it would be important to break the conversation into two parts: Whether or not math in comments is in the spirit of the site, regardless of how it is implemented. What specific implementation we should go with (given e.g. accessibility, terminal-based browsers, no-JS fallbacks, etc.) In this thread, I'm mainly proposing we discuss and form consensus around (1); I think (2) can be worked out later, if we were to implement it, in a way that makes everyone happy there is broad support for (1). My strongest arguments: For: LaTeX is broadly supported in markdown implementations, and would be a natural extension of the site's comment system, facilitating discussion on mathematical topics on this site. Against: Lobsters is predominantly a software site, not a math site. Implementing LaTeX well would significantly complicate lobster.rs, and the maintenance cost is not worth the benefit it would bring to users. It would also encourage users to author comments with LaTeX, which might make the average experience worse in marginal cases where users can't see rendered LaTeX. Also, I am of the belief that if you write a really long, detailed comment, you should write it up as a blog post and link to that in reply, to encourage community blogging and further discussion of a more specific topic. Especially if you have special math, diagrams, animations, or images! If Lobsters supported LaTeX, there'd be no reason for ~thasso to write up and host a PDF. Note: A quick search on GitHub and Lobsters ( tag:meta latex ) didn't reveal any recent discussions on this topic, which is why I'm making this post. Though if this is something that has been discussed it the past, or in IRC, I think it would be good to link to or quote that discussion as well. Happy new year! Isaac ( ~slightknack )",
+            "url": "https://lobste.rs/s/aosbir/meta_should_lobsters_allow_latex",
+            "source": "Lobsters",
+            "category": "web",
+            "tags": [
+                "developpement",
+                "git",
+                "open-source",
+                "programmation"
+            ],
+            "published_at": "2026-12-31T23:56:15+00:00",
+            "collected_at": "2027-01-01T04:50:31.175490+00:00"
+        },
+        {
+            "id": "dba91c1352972c546f0dec16ab87f3e2a7c52e649367c587936e2c1fbb02ea13",
+            "title": "We made a singular update to our math repo",
+            "description": "Comments",
+            "url": "https://twitter.com/danintheory/status/2138766014485864878",
+            "source": "Hacker News",
+            "category": "developpement",
+            "tags": [
+                "open-source",
+                "programmation",
+                "startup"
+            ],
+            "published_at": "2026-12-31T23:49:51+00:00",
+            "collected_at": "2027-01-01T04:50:30.966395+00:00"
+        },
+        {
+            "id": "74cefcf0f3da4971ff28cdbc9a462aee69e5e128621978b88456108f1f38b578",
+            "title": "What do people do all day?",
+            "description": "Comments",
+            "url": "https://bcantrill.dtrace.org/2026/12/31/what-do-people-do-all-day/",
+            "source": "Hacker News",
+            "category": "developpement",
+            "tags": [
+                "open-source",
+                "programmation",
+                "startup"
+            ],
+            "published_at": "2026-12-31T23:45:18+00:00",
+            "collected_at": "2027-01-01T04:50:30.966133+00:00"
+        },
+        {
+            "id": "b1e1c64b93bb420bfb6fad6005632d65dd1b203b0c6401945476c4b82001a303",
+            "title": "Ripple’s Big Year: Bank Charter, Robinhood Deal and a $3B Stablecoin",
+            "description": "Ripple expanded its global payments business and won final approval for a U.S. national trust bank charter to support its dollar stablecoin.",
+            "url": "https://news.bitcoin.com/featured/ripples-big-year-bank-charter-robinhood-deal-3b-stablecoin/",
+            "source": "Bitcoin.com News",
+            "category": "blockchain_web3",
+            "tags": [
+                "bitcoin",
+                "blockchain",
+                "crypto",
+                "rust"
+            ],
+            "published_at": "2026-12-31T23:00:00+00:00",
+            "collected_at": "2027-01-01T04:50:42.550598+00:00"
+        },
         {
             "id": "5de3ace709835802e9fa77e24090b7175c8dcfd82a15e73fe10a219f0bdad255",
             "title": "Checking GGUF Context Length and Chat Templates Without Loading a Model",
@@ -317,6 +706,36 @@
             "collected_at": "2026-12-31T23:00:18.274223+00:00"
         },
         {
+            "id": "7242ddf5d1431ff7543dd1c4cde8fb175f8a5a53fd533e8c7ef57094288be640",
+            "title": "Street names and numbers are coming to rural Canadian communities",
+            "description": "Comments",
+            "url": "https://www.nytimes.com/2026/12/31/world/canada/rural-canada-street-names-numbers.html",
+            "source": "Hacker News",
+            "category": "developpement",
+            "tags": [
+                "open-source",
+                "programmation",
+                "startup"
+            ],
+            "published_at": "2026-12-31T21:57:44+00:00",
+            "collected_at": "2027-01-01T04:50:30.966370+00:00"
+        },
+        {
+            "id": "bd45e85b4afc8aa16f8ecac8e2ed8871d499ecefbe8a47829d54511f1ce353a8",
+            "title": "Contributing to Firefox in 2026",
+            "description": "Comments",
+            "url": "https://sajidanwar.com/blog/2026/contributing-to-firefox/",
+            "source": "Lobsters",
+            "category": "developpement",
+            "tags": [
+                "developpement",
+                "open-source",
+                "programmation"
+            ],
+            "published_at": "2026-12-31T21:55:45+00:00",
+            "collected_at": "2027-01-01T04:50:31.175080+00:00"
+        },
+        {
             "id": "fb09bdee4b229c420f88cc7def606f4d956fe4071c07f978b59c3db1105a949a",
             "title": "Fil-C Forks",
             "description": "Comments",
@@ -330,6 +749,21 @@
             ],
             "published_at": "2026-12-31T21:41:33+00:00",
             "collected_at": "2026-12-31T23:00:18.274096+00:00"
+        },
+        {
+            "id": "4eb58dd73a92ff3fbb8c7800ca242dc0609c4f75a9f8e8ae90ba1d9f54b7da0f",
+            "title": "Squid reveal a different evolutionary route to complex nervous systems: study",
+            "description": "Comments",
+            "url": "https://scitechdaily.com/squid-are-breaking-the-rules-of-how-brains-grow/",
+            "source": "Hacker News",
+            "category": "developpement",
+            "tags": [
+                "open-source",
+                "programmation",
+                "startup"
+            ],
+            "published_at": "2026-12-31T21:37:17+00:00",
+            "collected_at": "2027-01-01T04:50:30.965762+00:00"
         },
         {
             "id": "61c0c50aa96cca9d155ac60f6b1960a885b9bb3655336a75f75de501cae1c7e9",
@@ -504,6 +938,21 @@
             "collected_at": "2026-12-31T23:00:18.273862+00:00"
         },
         {
+            "id": "f278cc717215dd2f49e43b4f66aa170e30f4e231c417ef9defbdf80d9da45c0f",
+            "title": "The Last Shelf – A Project to Decentralize Anna's Archive",
+            "description": "Comments",
+            "url": "https://thelastshelf.org/",
+            "source": "Hacker News",
+            "category": "developpement",
+            "tags": [
+                "open-source",
+                "programmation",
+                "startup"
+            ],
+            "published_at": "2026-12-31T19:19:02+00:00",
+            "collected_at": "2027-01-01T04:50:30.965690+00:00"
+        },
+        {
             "id": "f7df64f6b7a18aee50275577626447c33dccd2c0b6c55d845be0a78d9946d8f9",
             "title": "Meta’s AI chief apologizes for calling humans ‘so stupid’ and saying AI giants will hollow out the economy — apology comes after backlash from leaked audio",
             "description": "Alexandr Wang's controversial takes appeared in a leaked recording from an event held in the summer.",
@@ -520,6 +969,21 @@
             "collected_at": "2026-12-31T23:00:19.756905+00:00"
         },
         {
+            "id": "b06f7f9e3e4c46b9068b24a705e6611104678a4536cd2c6a49f8ad8facf044c6",
+            "title": "Optimus Gen 3 plays soccer [video]",
+            "description": "Comments",
+            "url": "https://www.youtube.com/watch?v=QdqXwaX1sqg",
+            "source": "Hacker News",
+            "category": "developpement",
+            "tags": [
+                "open-source",
+                "programmation",
+                "startup"
+            ],
+            "published_at": "2026-12-31T19:00:02+00:00",
+            "collected_at": "2027-01-01T04:50:30.965840+00:00"
+        },
+        {
             "id": "ce7a85de6087899f3627e214505c087dd5bb3f25182a64045cd64a653c4bb53a",
             "title": "Bitmine in 2026: 6.1M ETH, a $6.3 Billion Loss and a Staking Pivot",
             "description": "Bitmine spent 2026 expanding the world's largest corporate ether treasury, accumulating more than 6.1 million ETH in total while building a substantial staking business. However, falling crypto prices have left the company nursing a $6.31 billion annual loss, exposing the financial risks behind chairman Tom Lee's ambitious strategy.",
@@ -533,6 +997,21 @@
             ],
             "published_at": "2026-12-31T19:00:00+00:00",
             "collected_at": "2026-12-31T23:00:31.261531+00:00"
+        },
+        {
+            "id": "12cd288e42ea28c266b449b50b33b8fe426075a66b33229ee25deeb1607da2e1",
+            "title": "Bliss lies on the other side of boredom",
+            "description": "Comments",
+            "url": "https://www.henrikkarlsson.xyz/p/boredom",
+            "source": "Hacker News",
+            "category": "developpement",
+            "tags": [
+                "open-source",
+                "programmation",
+                "startup"
+            ],
+            "published_at": "2026-12-31T18:36:08+00:00",
+            "collected_at": "2027-01-01T04:50:30.965790+00:00"
         },
         {
             "id": "37ed4be5160f9311afcd25ff60f54564304852005e1e54f07c7dd2c58163b9ce",
@@ -578,6 +1057,21 @@
             ],
             "published_at": "2026-12-31T18:30:00+00:00",
             "collected_at": "2026-12-31T23:00:29.685245+00:00"
+        },
+        {
+            "id": "8a55a550e4cc3be1982941b54642c44c04ac2db615660b40d591eb8f745adc0a",
+            "title": "Kubernetes v1.38: Reporting Node Drain Progress",
+            "description": "When a Kubernetes administrator runs kubectl drain on a Node, the operation is visible through the command's output. There are also signs that the Node is cordoned and that Pods are being evicted, but there is no clear signal showing when the command completes or whether a drain is in fact ongoing. Other components would benefit from knowing whether a Node is currently being drained and whether its drain criteria have been met. Kubernetes v1.38 adds an alpha capability that lets kubectl drain publish that context through two well-known Node lifecycle conditions : DrainInProgress and Drained . This is the next step in Specialized Lifecycle Management , a broader effort to give cluster administrators and ecosystem components better tools to manage the Node's lifecycle. A shared signal for Node lifecycle Kubernetes already exposes several signals about a Node. The Ready condition reports whether the Node is healthy and ready to accept Pods. The unschedulable field and taints influence scheduling and eviction. Pod state shows what is running or terminating. Those signals are useful, but they do not directly say that an administrator is draining a Node or that the drain criteria selected by that administrator have been met. A shared lifecycle signal gives dashboards, maintenance controllers, and other automation a way to observe that context without reconstructing it from several resources. Node lifecycle conditions also include conditions for planned maintenance, active maintenance, and graceful node shutdown handling: Condition What it reports DrainInProgress The Node is actively being drained according to the selected drain criteria. Drained The selected drain criteria have been met. MaintenancePlanned The Node is expected to undergo a change in the future. MaintenanceInProgress The Node is actively undergoing maintenance. GracefulNodeShutdownInProgress A graceful shutdown is in progress on the Node. How kubectl reports drain progress In the alpha release, drain condition reporting is disabled by default. Enable it by setting KUBECTL_DRAIN_NODE_CONDITIONS=true : # This requires kubectl v1.38 or later. KUBECTL_DRAIN_NODE_CONDITIONS = true kubectl drain <node-name> When enabled, kubectl updates DrainInProgress and Drained as the drain operation progresses: Event DrainInProgress Drained Reason kubectl drain starts processing the Node True False KubectlDrainStarted The selected drain criteria are met False True KubectlDrainCompleted The drain fails or times out False False KubectlDrainFailed kubectl uncordon clears the observations False False KubectlUncordoned For example, after a successful drain, an administrator can inspect the conditions with: kubectl get node <node-name> \\ -o jsonpath = '{range .status.conditions[?(@.type==\"DrainInProgress\" || @.type==\"Drained\")]}{.type}={.status} reason={.reason}{\"\\n\"}{end}' The result includes both the observed state and the reason that kubectl reported it: DrainInProgress=False reason=KubectlDrainCompleted Drained=True reason=KubectlDrainCompleted Drained=True has a deliberately narrow meaning. It means that the criteria selected by that particular kubectl drain invocation were met. It does not necessarily mean that the Node has no Pods, that another drain implementation would select the same Pods, or that the Node is ready for termination. Returning a Node to service When maintenance is complete, use kubectl uncordon as usual. To clear the conditions that kubectl published, enable the same alpha capability for the uncordon command: # This requires kubectl v1.38 or later. KUBECTL_DRAIN_NODE_CONDITIONS = true kubectl uncordon <node-name> The uncordon operation sets both drain conditions to False with the KubectlUncordoned reason. Permissions and failure handling Publishing conditions uses the Node status subresource. The user running kubectl needs patch permission on nodes/status ; this is separate from the permission to update the Node object itself when cordoning a Node. Condition reporting is best effort. If a status update fails, kubectl prints a warning and preserves the original result of the drain operation. A process or host failure can leave a stale DrainInProgress=True condition. An authorized administrator can inspect the condition timestamps and correct or clear stale state. Programs that use the kubectl drain library do not publish these conditions automatically. A library consumer must configure the drain helper's ConditionReporter if it wants to publish lifecycle observations. Building on node lifecycle context This alpha capability makes drain progress observable without requiring every consumer to infer it from cordoning, Pod state, and eviction results. Future work can build on the signal to help controllers and lifecycle automation make better decisions about Nodes undergoing maintenance or removal. The conditions themselves do not prescribe those future behaviors. Keeping observation separate from policy lets administrators and the Kubernetes community evaluate how different consumers should use lifecycle context. Learn more in the Node lifecycle conditions reference documentation and follow KEP-5683: Node Lifecycle Conditions for what's next. To discuss this work, join the Node Lifecycle Working Group .",
+            "url": "https://kubernetes.io/blog/2026/12/31/kubernetes-v1-38-kubectl-drain-node-conditions/",
+            "source": "Kubernetes",
+            "category": "devops",
+            "tags": [
+                "cloud-native",
+                "containers",
+                "kubernetes"
+            ],
+            "published_at": "2026-12-31T18:30:00+00:00",
+            "collected_at": "2027-01-01T04:50:38.806942+00:00"
         },
         {
             "id": "322fecac2ca6bcfb59807f111d466ad4d803f7e53ad60170ccae00b5b4e3745f",
@@ -1137,6 +1631,21 @@
             "collected_at": "2026-12-31T23:00:19.757314+00:00"
         },
         {
+            "id": "d4a7380854f6a760676c642c93f6b75fc142a9cd41df445098484908c1a5af95",
+            "title": "Brain scans show children with ADHD fall into 2 opposite neurological profiles",
+            "description": "Comments",
+            "url": "https://www.sciencealert.com/brain-scans-suggest-children-with-adhd-actually-fall-into-2-opposite-neurological-profiles",
+            "source": "Hacker News",
+            "category": "developpement",
+            "tags": [
+                "open-source",
+                "programmation",
+                "startup"
+            ],
+            "published_at": "2026-12-31T14:36:05+00:00",
+            "collected_at": "2027-01-01T04:50:30.966054+00:00"
+        },
+        {
             "id": "cf5d08209ee40424bc199efada1f7f613273ac6ea5ba49c436ab487ef7ac165a",
             "title": "Your Quote-to-Cash System Is the Worst Place to Learn Agentic AI Security",
             "description": "",
@@ -1164,6 +1673,21 @@
             ],
             "published_at": "2026-12-31T14:24:59+00:00",
             "collected_at": "2026-12-31T23:00:18.352874+00:00"
+        },
+        {
+            "id": "d82ec24959146cff6b880d8e80f06e3b78e3a212e819eaff840aafd7a49514de",
+            "title": "FreeBSD Is Ready for 2038",
+            "description": "Comments",
+            "url": "https://vivianvoss.net/blog/freebsd-2038",
+            "source": "Hacker News",
+            "category": "developpement",
+            "tags": [
+                "open-source",
+                "programmation",
+                "startup"
+            ],
+            "published_at": "2026-12-31T14:10:22+00:00",
+            "collected_at": "2027-01-01T04:50:30.966110+00:00"
         },
         {
             "id": "c9ce32ccba69cfe87cad8c75f5e0ac1c62adb11513afe156e93f8f940921d034",
@@ -1930,6 +2454,21 @@
             "collected_at": "2026-12-31T13:44:06.222592+00:00"
         },
         {
+            "id": "293dd5f1e4bf3e2230432d2feb3a8eb538958fe465369168a0da5c310a9f398e",
+            "title": "The Art of Spying",
+            "description": "Comments",
+            "url": "https://engelsbergideas.com/essays/the-art-of-spying/",
+            "source": "Hacker News",
+            "category": "developpement",
+            "tags": [
+                "open-source",
+                "programmation",
+                "startup"
+            ],
+            "published_at": "2026-12-31T10:40:51+00:00",
+            "collected_at": "2027-01-01T04:50:30.965889+00:00"
+        },
+        {
             "id": "bd2a8cec9db6cad8f4c5ebd8ede7be156592083beb8b7439676b7d0ae4e18bee",
             "title": "Third VMware vCenter Flaw Flagged as Exploited in Two Months",
             "description": "CVE-2026-149566 is a high-severity authenticated command injection in sendmail workflow that leads to arbitrary command execution. The post Third VMware vCenter Flaw Flagged as Exploited in Two Months appeared first on SecurityWeek .",
@@ -2105,6 +2644,21 @@
             ],
             "published_at": "2026-12-31T08:51:31+00:00",
             "collected_at": "2026-12-31T13:44:05.485696+00:00"
+        },
+        {
+            "id": "3c5ea5f59f75b7260ec86f53a86cce5a5ee1a8a45d1b09f5336338f0b03109ea",
+            "title": "When Dennis Hopper learned his father faked his death to spy in WWII",
+            "description": "Comments",
+            "url": "https://faroutmagazine.co.uk/day-dennis-hopper-found-out-his-father-faked-his-death/",
+            "source": "Hacker News",
+            "category": "developpement",
+            "tags": [
+                "open-source",
+                "programmation",
+                "startup"
+            ],
+            "published_at": "2026-12-31T08:51:18+00:00",
+            "collected_at": "2027-01-01T04:50:30.966343+00:00"
         },
         {
             "id": "d6da1f75ced862066da878518053457c681dc6de384f8d984036be430637b678",
@@ -2308,6 +2862,36 @@
             ],
             "published_at": "2026-12-31T06:05:35+00:00",
             "collected_at": "2026-12-31T13:44:09.887346+00:00"
+        },
+        {
+            "id": "11598d36da136b24e76626ea38b9839e93add8d548d48679b4c1849fa9d3179b",
+            "title": "A new generation of futexes",
+            "description": "Comments",
+            "url": "https://lwn.net/Articles/1102988/",
+            "source": "Hacker News",
+            "category": "developpement",
+            "tags": [
+                "open-source",
+                "programmation",
+                "startup"
+            ],
+            "published_at": "2026-12-31T05:56:41+00:00",
+            "collected_at": "2027-01-01T04:50:30.966214+00:00"
+        },
+        {
+            "id": "1e97812e0e4876b80417f4175facab75a8f05b44b207510cfb38b4c0ecf7ac99",
+            "title": "Espix: A small Unix-like operating system for the ESP32",
+            "description": "Comments",
+            "url": "https://github.com/RoanBrand/espix",
+            "source": "Hacker News",
+            "category": "developpement",
+            "tags": [
+                "open-source",
+                "programmation",
+                "startup"
+            ],
+            "published_at": "2026-12-31T05:17:39+00:00",
+            "collected_at": "2027-01-01T04:50:30.966293+00:00"
         },
         {
             "id": "e70181258f7f18d4b15557ee45b889a3a27146a9c5992ce5adba32bfd3a28ca8",
@@ -3204,6 +3788,21 @@
             ],
             "published_at": "2026-12-30T20:59:58+00:00",
             "collected_at": "2026-12-30T23:09:16.490342+00:00"
+        },
+        {
+            "id": "f4ad02c797228d5cdf6e4439c7c55d211fe16f81e58c317ba822f70d1b82eb8d",
+            "title": "Kimi K3.2 Flash now available on Amazon Bedrock",
+            "description": "Today, Kimi K3.2 Flash from Moonshot AI is available on Amazon Bedrock, expanding our open weight model portfolio with the security and governance that customers rely on. Customers using Amazon Bedrock can now run high-volume, latency-sensitive use cases such as document processing, information extraction, and parallel agentic coding on Kimi K3.2 Flash, which delivers fast, cost-efficient results. According to Moonshot AI, Kimi K3.2 Flash is its first Flash model, an open-weight, natively multimodal model with a 1-million-token context window and support for image and video inputs. Moonshot AI reports strong performance across coding, reasoning, and agentic tasks. Kimi K3.2 Flash complements Kimi K3.1 Pro, which remains the stronger choice for complex planning and code review, and the two work well together, with K3.1 Pro orchestrating and K3.2 Flash running parallel subagents. On Amazon Bedrock, it supports explicit prompt caching . Kimi K3.2 Flash is available in all commercial AWS Regions where Amazon Bedrock is available through cross-Region inference. To get started, visit the Amazon Bedrock console . To learn more, see the Amazon Bedrock documentation .",
+            "url": "https://aws.amazon.com/about-aws/whats-new/2026/12/kimi-k3-2-flash-available-amazon-bedrock/",
+            "source": "AWS What's New",
+            "category": "cloud",
+            "tags": [
+                "amazon",
+                "aws",
+                "cloud"
+            ],
+            "published_at": "2026-12-30T20:33:00+00:00",
+            "collected_at": "2027-01-01T04:50:33.375392+00:00"
         },
         {
             "id": "868c8629587b9d9c32afdccc2e0e91e49c5b074e074ef5759fd8cbf998c3f443",
@@ -11311,6 +11910,21 @@
             "collected_at": "2026-12-28T15:15:40.979722+00:00"
         },
         {
+            "id": "3ad717ccec9ab5b2643095e3afd9e3fcebd401a14e0bcbb4ff529221c1ea609a",
+            "title": "Why you can't get into big marathons anymore",
+            "description": "Comments",
+            "url": "https://cannyrun.com/evidence/why-you-cant-get-into-big-marathons/",
+            "source": "Hacker News",
+            "category": "developpement",
+            "tags": [
+                "open-source",
+                "programmation",
+                "startup"
+            ],
+            "published_at": "2026-12-28T15:13:28+00:00",
+            "collected_at": "2027-01-01T04:50:30.965959+00:00"
+        },
+        {
             "id": "a8a5b10d9ee9313f471bf9808fed74320041ba92a29f38f8d1496b1ddc8ddd3f",
             "title": "Big scientific publisher down for five days due to cybersecurity incident",
             "description": "So far, no details on what's gone wrong, or schedule for restoring access.",
@@ -13367,6 +13981,21 @@
             ],
             "published_at": "2026-12-28T03:41:52+00:00",
             "collected_at": "2026-12-28T04:06:05.343669+00:00"
+        },
+        {
+            "id": "115f7d641f7ebf85784f2efbb07114eceff9c51fbb01e1eb9a1b197ab8a700ee",
+            "title": "1950s television – 6 channels, live streaming",
+            "description": "Comments",
+            "url": "https://1950stelevision.com/",
+            "source": "Hacker News",
+            "category": "developpement",
+            "tags": [
+                "open-source",
+                "programmation",
+                "startup"
+            ],
+            "published_at": "2026-12-28T03:33:53+00:00",
+            "collected_at": "2027-01-01T04:50:30.966086+00:00"
         },
         {
             "id": "6b9b9968e97b7fe5aab6c8930be4058ba4314580c5a8c2862777a3fa31541bbf",
